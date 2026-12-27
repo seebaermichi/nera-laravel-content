@@ -59,6 +59,7 @@ return [
     'link with backslashes' => "<a href=\"\\\\evil.example/x\">x</a> <a href=\"/\\evil.example/x\">y</a>\n",
     'file link' => "<a href=\"file:///etc/passwd\">x</a> [x](file:///etc/passwd)\n",
     'javascript in srcset' => "<img src=\"/x.png\" srcset=\"javascript:alert(1) 1x, data:text/html,x 2x\">\n",
+    'srcset with a comma before an empty port' => "<img src=\"/x.png\" srcset=\"https://example.com:,javascript:alert(1) 1x, //x:,data:text/html,x 2x\">\n",
     'attribute breaking out of a Markdown link' => "[x](/x\" onclick=\"alert(1))\n\n[x](/x \"t\\\" onclick=\\\"alert(1)\")\n",
     'attribute breaking out of an image text' => "![x\" onerror=\"alert(1)](/x.png)\n\n![x](/x.png \"t\\\" onerror=\\\"alert(1)\")\n",
     'tag in a code language' => "```\"><script>alert(1)</script>\ncode\n```\n",
@@ -106,6 +107,7 @@ return [
     'select breakout' => "<select><style></select><img src=x onerror=alert(1)></style></select>\n",
     'plaintext and xmp' => "<xmp><script>alert(1)</script></xmp><plaintext><script>alert(1)</script>\n",
     'deeply nested' => str_repeat('<div>', 300).'<script>alert(1)</script><a href="javascript:alert(1)" onclick="alert(1)">x</a>'.str_repeat('</div>', 300)."\n",
+    'unclosed formatting elements' => str_repeat('<b><i><a href="javascript:alert(1)" onclick="alert(1)">', 400)."x<script>alert(1)</script>\n",
     'html in a Markdown block' => "> <script>alert(1)</script>\n\n- <img src=x onerror=alert(1)>\n\n| a |\n| - |\n| <a href=\"javascript:alert(1)\" onclick=\"alert(1)\">x</a> |\n",
     'html after a long text' => str_repeat("Ein Satz, der die Seite lang macht.\n\n", 1200)."<script>alert(1)</script><a href=\"javascript:alert(1)\" onclick=\"alert(1)\">x</a>\n",
 ];
