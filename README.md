@@ -1,5 +1,8 @@
 # Nera content for Laravel
 
+[![Test](https://github.com/seebaermichi/nera-laravel-content/actions/workflows/tests.yml/badge.svg)](https://github.com/seebaermichi/nera-laravel-content/actions/workflows/tests.yml)
+[![Packagist version](https://img.shields.io/packagist/v/nera-static/laravel-content)](https://packagist.org/packages/nera-static/laravel-content)
+
 Render the Markdown pages of your Laravel app from the repository and edit them in Nera Pro.
 
 The imprint, the privacy policy or an "About us" page is content, not code. With this package it lives as Markdown in the repository of your app and is shown in your own Blade layout. Nera Pro can connect to the repository and edit the files; saving is a commit. The package works without Nera Pro too.
