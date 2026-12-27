@@ -1,13 +1,38 @@
 <?php
 
+use Illuminate\Testing\PendingCommand;
+
 /*
  * php artisan nera:install. The asset link is open until session 3.
  */
 
+const BLOCK = "content:\n    pages: pages\n    assets: assets\n";
+const LANGUAGE = 'What is the default language of the content?';
+const PAGES = 'Where do the pages live?';
+const ASSETS = 'Where do images and documents live?';
+
+/**
+ * Runs the command and answers the questions named, in this order, with
+ * their defaults; any other question fails the test.
+ *
+ * @param  list<string>  $questions
+ * @param  array<string, mixed>  $arguments
+ */
+function install(array $questions = [LANGUAGE, PAGES, ASSETS], array $arguments = []): PendingCommand
+{
+    $command = test()->artisan('nera:install', $arguments);
+
+    foreach ($questions as $question) {
+        $command->expectsQuestion($question, [LANGUAGE => config('app.locale'), PAGES => 'pages', ASSETS => 'assets'][$question]);
+    }
+
+    return $command;
+}
+
 it('creates the content folder and the asset folder', function () {
     $site = $this->site();
 
-    $this->artisan('nera:install')->assertExitCode(0);
+    install()->assertExitCode(0);
 
     expect(is_dir($site.'/pages'))->toBeTrue()
         ->and(is_dir($site.'/assets'))->toBeTrue();
@@ -27,54 +52,93 @@ it('writes config/app.yaml with lang from the locale of the app and the content 
     $site = $this->site();
     config(['app.locale' => 'de']);
 
-    $this->artisan('nera:install')->assertExitCode(0);
+    install()->assertExitCode(0);
 
-    expect(file_get_contents($site.'/config/app.yaml'))->toBe("lang: de\ncontent:\n    pages: pages\n    assets: assets\n");
+    expect(file_get_contents($site.'/config/app.yaml'))->toBe("lang: de\n".BLOCK);
 });
 
-it('adds the content block to an existing config/app.yaml and keeps the rest', function (string $yaml, string $expected) {
+it('asks for the language and the two folders and writes the answers', function () {
+    $site = $this->site();
+
+    $this->artisan('nera:install')
+        ->expectsQuestion(LANGUAGE, 'de_AT')
+        ->expectsQuestion(PAGES, 'docs/pages')
+        ->expectsQuestion(ASSETS, 'docs/media files')
+        ->assertExitCode(0);
+
+    expect(file_get_contents($site.'/config/app.yaml'))->toBe("lang: de_AT\ncontent:\n    pages: docs/pages\n    assets: 'docs/media files'\n")
+        ->and(is_dir($site.'/docs/pages'))->toBeTrue()
+        ->and(is_dir($site.'/docs/media files'))->toBeTrue();
+});
+
+it('asks only for what config/app.yaml does not hold', function () {
+    $site = $this->site(['config/app.yaml' => "lang: fr\ncontent:\n    pages: texts\n"]);
+
+    $this->artisan('nera:install')->expectsQuestion(ASSETS, 'media')->assertExitCode(0);
+
+    expect(file_get_contents($site.'/config/app.yaml'))->toBe("lang: fr\ncontent:\n    assets: media\n    pages: texts\n");
+});
+
+it('completes an existing config/app.yaml and keeps every line of it', function (string $yaml, string $expected, array $questions) {
     $site = $this->site(['config/app.yaml' => $yaml]);
 
-    $this->artisan('nera:install')->assertExitCode(0);
+    install($questions)->assertExitCode(0);
+    expect(file_get_contents($site.'/config/app.yaml'))->toBe($expected);
 
+    install([])->assertExitCode(0);
     expect(file_get_contents($site.'/config/app.yaml'))->toBe($expected);
 })->with([
-    'with a comment' => ["# The app\nname:   'App'   # keep\nlang: fr\n", "# The app\nname:   'App'   # keep\nlang: fr\ncontent:\n    pages: pages\n    assets: assets\n"],
-    'without a final line break' => ['lang: fr', "lang: fr\ncontent:\n    pages: pages\n    assets: assets\n"],
-    'empty' => ['', "content:\n    pages: pages\n    assets: assets\n"],
+    'no block' => ["# The app\nname:   'App'   # keep\nlang: fr\n", "# The app\nname:   'App'   # keep\nlang: fr\n".BLOCK, [PAGES, ASSETS]],
+    'no block, no final line break' => ['lang: fr', "lang: fr\n".BLOCK, [PAGES, ASSETS]],
+    'empty file' => ['', "lang: en\n".BLOCK, [LANGUAGE, PAGES, ASSETS]],
+    'no lang, no block' => ["name: App\n", "name: App\nlang: en\n".BLOCK, [LANGUAGE, PAGES, ASSETS]],
+    'no lang' => ["# mine\ncontent:\n  pages: texts\n  assets: media\n", "# mine\ncontent:\n  pages: texts\n  assets: media\nlang: en\n", [LANGUAGE]],
+    'block without a value' => ["lang: fr\ncontent:\n", "lang: fr\n".BLOCK, [PAGES, ASSETS]],
+    'block without a value, more below' => ["lang: fr\ncontent:\nname:  'App'\n", "lang: fr\n".BLOCK."name:  'App'\n", [PAGES, ASSETS]],
+    'block without a value, a comment' => ["content:   # folders\nlang: fr\n", "content: # folders\n    pages: pages\n    assets: assets\nlang: fr\n", [PAGES, ASSETS]],
+    'an empty mapping' => ["lang: fr\ncontent: {}", "lang: fr\ncontent:\n    pages: pages\n    assets: assets", [PAGES, ASSETS]],
+    'a tilde' => ["lang: fr\ncontent: ~\n", "lang: fr\n".BLOCK, [PAGES, ASSETS]],
+    'only pages' => ["lang: fr\ncontent:\n  # mine\n  pages: texts   # keep\n", "lang: fr\ncontent:\n  assets: assets\n  # mine\n  pages: texts   # keep\n", [ASSETS]],
+    'only assets, tabs of four' => ["lang: fr\ncontent:\n    assets: media\nname: App\n", "lang: fr\ncontent:\n    pages: pages\n    assets: media\nname: App\n", [PAGES]],
+    'nothing at all missing' => ["lang: fr\ncontent:   {pages: texts, assets: media}   # mine\n", "lang: fr\ncontent:   {pages: texts, assets: media}   # mine\n", []],
 ]);
 
-it('writes the default folders into a content block that names none', function (string $yaml, string $expected) {
+it('exits with 1, changes nothing and names the lines when it cannot add to the file safely', function (string $yaml, array $questions) {
     $site = $this->site(['config/app.yaml' => $yaml]);
 
-    $this->artisan('nera:install')->assertExitCode(0);
-    expect(file_get_contents($site.'/config/app.yaml'))->toBe($expected);
-
-    $this->artisan('nera:install')->assertExitCode(0);
-    expect(file_get_contents($site.'/config/app.yaml'))->toBe($expected);
-})->with([
-    'no value' => ["lang: fr\ncontent:\n", "lang: fr\ncontent:\n    pages: pages\n    assets: assets\n"],
-    'no value, more below' => ["# mine\ncontent:\nname:  'App'\n", "# mine\ncontent:\n    pages: pages\n    assets: assets\nname:  'App'\n"],
-    'no value, a comment' => ["content:   # folders\nlang: fr\n", "content: # folders\n    pages: pages\n    assets: assets\nlang: fr\n"],
-    'an empty mapping' => ["lang: fr\ncontent: {}", "lang: fr\ncontent:\n    pages: pages\n    assets: assets"],
-    'a tilde' => ["content: ~\n", "content:\n    pages: pages\n    assets: assets\n"],
-    'not changed: a flow file' => ["{lang: fr, content: {}}\n", "{lang: fr, content: {}}\n"],
-]);
-
-it('leaves an existing content block alone', function () {
-    $yaml = "lang: fr\ncontent:   {pages: texts}   # mine\n";
-    $site = $this->site(['config/app.yaml' => $yaml]);
-
-    $this->artisan('nera:install')->assertExitCode(0);
+    install($questions)
+        ->expectsOutputToContain('Add to it by hand')
+        ->assertExitCode(1);
 
     expect(file_get_contents($site.'/config/app.yaml'))->toBe($yaml)
-        ->and(is_dir($site.'/texts'))->toBeTrue();
-});
+        ->and(file_exists($site.'/config/nera.php'))->toBeFalse();
+})->with([
+    'a flow file' => ["{name: App}\n", [LANGUAGE, PAGES, ASSETS]],
+    'a flow block with one folder' => ["lang: fr\ncontent: {pages: texts}\n", [ASSETS]],
+]);
+
+// In a terminal the prompt asks again; in a test Laravel ends the command instead.
+it('refuses an answer that is no folder or lies inside the other folder', function (string $answer) {
+    $yaml = "lang: fr\ncontent:\n    pages: texts\n";
+    $site = $this->site(['config/app.yaml' => $yaml]);
+
+    $this->artisan('nera:install')->expectsQuestion(ASSETS, $answer)->assertExitCode(1);
+
+    expect(file_get_contents($site.'/config/app.yaml'))->toBe($yaml);
+})->with(['../media', '/media', '.media', 'texts', 'texts/media', '']);
+
+it('refuses a language that is no single folder name', function (string $answer) {
+    $site = $this->site();
+
+    $this->artisan('nera:install')->expectsQuestion(LANGUAGE, $answer)->assertExitCode(1);
+
+    expect(file_exists($site.'/config/app.yaml'))->toBeFalse();
+})->with(['de/at', '../de', '.de', '']);
 
 it('publishes config/nera.php', function () {
     $site = $this->site();
 
-    $this->artisan('nera:install')->assertExitCode(0);
+    install()->assertExitCode(0);
 
     expect(file_get_contents($site.'/config/nera.php'))->toBe(file_get_contents(__DIR__.'/../../config/nera.php'))
         ->and(require $site.'/config/nera.php')->toHaveKeys(['source', 'html', 'cache', 'guard', 'report']);
@@ -83,19 +147,19 @@ it('publishes config/nera.php', function () {
 it('keeps an existing config/nera.php unless --force is given', function () {
     $site = $this->site(['config/nera.php' => "<?php return ['html' => ['a']];\n"]);
 
-    $this->artisan('nera:install')->assertExitCode(0);
+    install()->assertExitCode(0);
     expect(file_get_contents($site.'/config/nera.php'))->toBe("<?php return ['html' => ['a']];\n");
 
-    $this->artisan('nera:install', ['--force' => true])->assertExitCode(0);
+    install([], ['--force' => true])->assertExitCode(0);
     expect(file_get_contents($site.'/config/nera.php'))->toBe(file_get_contents(__DIR__.'/../../config/nera.php'));
 });
 
 it('links the asset folder to public/nera-assets when the source is the release')->todo();
 
-it('changes nothing on a second run and exits with 0', function () {
-    $site = $this->site(['config/app.yaml' => "# mine\nlang: fr\n"]);
+it('changes nothing on a second run, asks nothing and exits with 0', function () {
+    $site = $this->site(['config/app.yaml' => "# mine\nname: App\n"]);
 
-    $this->artisan('nera:install')->assertExitCode(0);
+    install()->assertExitCode(0);
 
     $before = [file_get_contents($site.'/config/app.yaml'), file_get_contents($site.'/config/nera.php')];
     file_put_contents($site.'/pages/imprint.md', "# Imprint\n");

@@ -29,8 +29,12 @@ final class AppYaml
         public readonly string $assets,
         /** Whether the file has a `content` block. */
         public readonly bool $hasBlock,
-        /** Whether that block names no folder at all (`content:`, `content: {}`). */
-        public readonly bool $emptyBlock,
+        /**
+         * The entries the file does not hold: `lang`, `content.pages`, `content.assets`.
+         *
+         * @var list<string>
+         */
+        public readonly array $missing,
     ) {}
 
     /**
@@ -77,11 +81,25 @@ final class AppYaml
         $pages = self::folder($content, 'pages', self::PAGES);
         $assets = self::folder($content, 'assets', self::ASSETS);
 
-        if ($pages === $assets || str_starts_with($pages, $assets.'/') || str_starts_with($assets, $pages.'/')) {
+        if (! self::apart($pages, $assets)) {
             throw InvalidConfiguration::in(self::FILE, 'content', '`pages` and `assets` must be two folders, neither inside the other');
         }
 
-        return new self($lang, $pages, $assets, $hasBlock, $hasBlock && $content === []);
+        $missing = array_values(array_filter([
+            $lang === null ? 'lang' : null,
+            isset($content['pages']) ? null : 'content.pages',
+            isset($content['assets']) ? null : 'content.assets',
+        ]));
+
+        return new self($lang, $pages, $assets, $hasBlock, $missing);
+    }
+
+    /**
+     * Whether two folders are two, neither inside the other.
+     */
+    public static function apart(string $pages, string $assets): bool
+    {
+        return $pages !== $assets && ! str_starts_with($pages, $assets.'/') && ! str_starts_with($assets, $pages.'/');
     }
 
     /**

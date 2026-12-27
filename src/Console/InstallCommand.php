@@ -5,6 +5,10 @@ namespace NeraStatic\LaravelContent\Console;
 use Illuminate\Console\Command;
 use NeraStatic\LaravelContent\AppYaml;
 use NeraStatic\LaravelContent\Exceptions\InvalidConfiguration;
+use NeraStatic\LaravelContent\Path;
+use Symfony\Component\Yaml\Yaml;
+
+use function Laravel\Prompts\text;
 
 final class InstallCommand extends Command
 {
@@ -26,59 +30,112 @@ final class InstallCommand extends Command
     }
 
     /**
-     * Writes `config/app.yaml`, or adds the `content` block to the one that
-     * is there and leaves the rest as it is, character for character.
+     * Asks for every entry `config/app.yaml` does not hold yet and writes it
+     * there, so the file says what applies. What is in the file stays as it
+     * is, character for character.
      */
     private function appYaml(): bool
     {
         $file = base_path(AppYaml::FILE);
-        $block = "content:\n    pages: ".AppYaml::PAGES."\n    assets: ".AppYaml::ASSETS."\n";
+        $yaml = is_file($file) ? (string) file_get_contents($file) : '';
+        $current = AppYaml::parse($yaml);
 
-        if (! is_file($file)) {
-            return $this->write($file, 'lang: '.config('app.locale')."\n".$block, AppYaml::FILE.' written');
+        if ($current->missing === []) {
+            return $this->skip(AppYaml::FILE.' is complete');
         }
 
-        $appYaml = AppYaml::read(base_path());
-        $yaml = (string) file_get_contents($file);
+        $lang = $current->lang ?? text(
+            label: 'What is the default language of the content?',
+            default: (string) config('app.locale'),
+            required: true,
+            validate: fn (string $value): ?string => Path::valid($value) && ! str_contains($value, '/')
+                ? null
+                : 'A language is a locale of the app, like `en` or `de_AT`.',
+            hint: 'Pages of this language lie directly in the content folder, every other language in a folder of its name.',
+        );
 
-        if ($appYaml->emptyBlock) {
-            return $this->fillBlock($file, $yaml);
+        $pages = in_array('content.pages', $current->missing, true)
+            ? $this->folder('Where do the pages live?', AppYaml::PAGES, $current->hasBlock ? $current->assets : null)
+            : $current->pages;
+
+        $assets = in_array('content.assets', $current->missing, true)
+            ? $this->folder('Where do images and documents live?', AppYaml::ASSETS, $pages)
+            : $current->assets;
+
+        $filled = $this->fill($yaml, $current, ['lang' => $lang, 'pages' => $pages, 'assets' => $assets]);
+
+        if ($filled === null) {
+            return $this->failed(AppYaml::FILE." could not be completed without touching your lines. Add to it by hand:\n\n"
+                .$this->fill('', AppYaml::parse(''), ['lang' => $lang, 'pages' => $pages, 'assets' => $assets]));
         }
 
-        if ($appYaml->hasBlock) {
-            return $this->skip(AppYaml::FILE.' has a content block already');
-        }
-
-        $gap = $yaml === '' || str_ends_with($yaml, "\n") ? '' : "\n";
-
-        return $this->write($file, $yaml.$gap.$block, 'content block added to '.AppYaml::FILE);
+        return $this->write($file, $filled, AppYaml::FILE.($yaml === '' ? ' written' : ' completed'));
     }
 
     /**
-     * Writes the default folders into a `content` block that names none, so
-     * the file says what applies. Every other line stays as it is.
+     * Asks for a folder that is valid and apart from the other one.
      */
-    private function fillBlock(string $file, string $yaml): bool
+    private function folder(string $label, string $default, ?string $other): string
     {
-        $filled = preg_replace_callback(
-            '/^content:[ \t]*(?:~|null|\{[ \t]*\})?[ \t]*(#[^\r\n]*)?$/m',
-            fn (array $line): string => 'content:'.(isset($line[1]) ? ' '.$line[1] : '')."\n    pages: ".AppYaml::PAGES."\n    assets: ".AppYaml::ASSETS,
-            $yaml,
-            1,
-            $count,
+        return text(
+            label: $label,
+            default: $default,
+            required: true,
+            validate: fn (string $value): ?string => match (true) {
+                ! Path::valid($value) => 'A folder from the repository root, like `pages` or `docs/pages`.',
+                $other !== null && ! AppYaml::apart($value, $other) => "The folder must lie apart from `{$other}`.",
+                default => null,
+            },
+            hint: 'A folder from the repository root.',
         );
+    }
+
+    /**
+     * The file with its missing entries added, or null when that is not
+     * possible without rewriting lines that are there.
+     *
+     * @param  array{lang: string, pages: string, assets: string}  $values
+     */
+    private function fill(string $yaml, AppYaml $current, array $values): ?string
+    {
+        $end = $yaml === '' || str_ends_with($yaml, "\n") ? '' : "\n";
+        $line = fn (string $key, string $indent = ''): string => $indent.$key.': '.Yaml::dump($values[$key])."\n";
+        $missing = array_values(array_intersect(['pages', 'assets'], array_map(fn (string $key): string => substr($key, 8), $current->missing)));
+
+        if ($current->lang === null) {
+            $yaml .= $end.$line('lang');
+            $end = '';
+        }
+
+        if (! $current->hasBlock) {
+            $yaml .= $end."content:\n".$line('pages', '    ').$line('assets', '    ');
+        } elseif (count($missing) === 2) {
+            // `content:`, `content: {}` or `content: ~`, with or without a comment.
+            $yaml = preg_replace_callback(
+                '/^content:[ \t]*(?:~|null|\{[ \t]*\})?[ \t]*(#[^\r\n]*)?$/m',
+                fn (array $match): string => 'content:'.(isset($match[1]) ? ' '.$match[1] : '')."\n".$line('pages', '    ').rtrim($line('assets', '    ')),
+                $yaml,
+                1,
+            );
+        } elseif (count($missing) === 1) {
+            // Below the `content:` line, indented like the entry that is there.
+            $yaml = preg_replace_callback(
+                '/^(content:[ \t]*(?:#[^\r\n]*)?\r?\n)(?=(?:[ \t]*(?:#[^\r\n]*)?\r?\n)*([ \t]+)[^\s#])/m',
+                fn (array $match): string => $match[1].$line($missing[0], $match[2]),
+                $yaml,
+                1,
+            );
+        }
 
         try {
-            $written = $count === 1 && is_string($filled) && ! AppYaml::parse($filled)->emptyBlock;
+            $filled = AppYaml::parse((string) $yaml);
         } catch (InvalidConfiguration) {
-            $written = false;
+            return null;
         }
 
-        if (! $written || ! is_string($filled)) {
-            return $this->skip('the empty content block of '.AppYaml::FILE.' is written in a way this command does not change');
-        }
-
-        return $this->write($file, $filled, 'default folders written into the content block of '.AppYaml::FILE);
+        return [$filled->missing, $filled->lang, $filled->pages, $filled->assets] === [[], $values['lang'], $values['pages'], $values['assets']]
+            ? (string) $yaml
+            : null;
     }
 
     private function folders(): bool

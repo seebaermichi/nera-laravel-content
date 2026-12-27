@@ -88,12 +88,12 @@ it('refuses pages and assets that are the same folder or lie inside each other',
     'pages in assets' => ['assets/pages', 'assets'],
 ]);
 
-it('counts a content block without a value as the block', function () {
+it('counts a content block without a value as the block and knows which entries are missing', function () {
     expect(AppYaml::parse("content:\n")->hasBlock)->toBeTrue()
-        ->and(AppYaml::parse("content:\n")->emptyBlock)->toBeTrue()
-        ->and(AppYaml::parse("content: {}\n")->emptyBlock)->toBeTrue()
-        ->and(AppYaml::parse("content:\n    pages: texts\n")->emptyBlock)->toBeFalse()
-        ->and(AppYaml::parse("lang: en\n")->emptyBlock)->toBeFalse()
+        ->and(AppYaml::parse("content:\n")->missing)->toBe(['lang', 'content.pages', 'content.assets'])
+        ->and(AppYaml::parse("lang: en\ncontent: {}\n")->missing)->toBe(['content.pages', 'content.assets'])
+        ->and(AppYaml::parse("content:\n    pages: texts\n")->missing)->toBe(['lang', 'content.assets'])
+        ->and(AppYaml::parse("lang: en\ncontent:\n    pages: a\n    assets: b\n")->missing)->toBe([])
         ->and(AppYaml::parse("lang: en\n")->hasBlock)->toBeFalse();
 });
 
