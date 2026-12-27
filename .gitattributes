@@ -1,0 +1,2 @@
+# Fixtures are compared byte for byte (one of them has CRLF line endings on purpose).
+/tests/fixtures/markdown/* -text
