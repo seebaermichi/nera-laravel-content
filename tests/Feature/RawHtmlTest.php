@@ -73,7 +73,7 @@ it('keeps a listed element with its fixed attributes and drops every other attri
     ],
     'a list and a table' => [
         ['ol', 'li', 'td', 'th', 'details', 'time'],
-        '<ol start="3" reversed type="a" compact><li value="5" data-x="1">x</li></ol><table><tr><th colspan="2" rowspan="1" scope="col" style="text-align:right" abbr="x">h</th><td colspan="2" rowspan="1" style="text-align:center;color:red">d</td></tr></table><details open name="n"><time datetime="2026-12-27" id="t">now</time></details>',
+        '<ol start="3" reversed type="a" compact><li value="5" data-x="1">x</li></ol><table><tbody><tr><th colspan="2" rowspan="1" scope="col" style="text-align:right" abbr="x">h</th><td colspan="2" rowspan="1" style="text-align:center;color:red">d</td></tr></tbody></table><details open name="n"><time datetime="2026-12-27" id="t">now</time></details>',
         '<ol start="3" reversed type="a"><li value="5">x</li></ol><table><tbody><tr><th colspan="2" rowspan="1" scope="col" style="text-align:right">h</th><td colspan="2" rowspan="1">d</td></tr></tbody></table><details open><time datetime="2026-12-27">now</time></details>',
     ],
     'what Markdown writes, raw and not listed' => [
