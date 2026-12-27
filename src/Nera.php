@@ -72,7 +72,11 @@ class Nera
         $listed = Elements::listed(is_array($html) ? $html : false);
         $key = [$path, filemtime($file), filesize($file), $listed, self::version()];
 
-        return new Page($name, $locale, $path, $page['meta'], fn (): string => $this->render($page['body'], $listed, $key));
+        // The images come after the cache: its key knows the page file only,
+        // and an image can be added or replaced without the page changing.
+        $images = new Images($this->app->basePath($appYaml->assets));
+
+        return new Page($name, $locale, $path, $page['meta'], fn (): string => $images->apply($this->render($page['body'], $listed, $key)));
     }
 
     /**

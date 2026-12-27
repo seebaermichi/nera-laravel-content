@@ -4,7 +4,9 @@ namespace NeraStatic\LaravelContent\Console;
 
 use Illuminate\Console\Command;
 use NeraStatic\LaravelContent\AppYaml;
+use NeraStatic\LaravelContent\Assets;
 use NeraStatic\LaravelContent\Exceptions\InvalidConfiguration;
+use NeraStatic\LaravelContent\Nera;
 use NeraStatic\LaravelContent\Path;
 use Symfony\Component\Yaml\Yaml;
 
@@ -16,10 +18,10 @@ final class InstallCommand extends Command
 
     protected $description = 'Set up the content folder, the asset folder and the configuration of Nera content';
 
-    public function handle(): int
+    public function handle(Nera $nera): int
     {
         try {
-            $ok = $this->appYaml() && $this->folders() && $this->config();
+            $ok = $this->appYaml() && $this->folders() && $this->config() && $this->link($nera);
         } catch (InvalidConfiguration $e) {
             $this->components->error($e->getMessage());
 
@@ -164,6 +166,40 @@ final class InstallCommand extends Command
         }
 
         return $this->write($file, (string) file_get_contents(__DIR__.'/../../config/nera.php'), 'config/nera.php published');
+    }
+
+    /**
+     * The link over which the web server delivers the asset folder. The live
+     * way has none: there the package delivers the files itself.
+     */
+    private function link(Nera $nera): bool
+    {
+        if ($nera->source() !== 'release') {
+            return true;
+        }
+
+        $link = public_path(Assets::LINK);
+        $folder = AppYaml::read(base_path())->assets;
+
+        if (Assets::linked($link, base_path($folder))) {
+            return $this->skip('public/'.Assets::LINK." links to {$folder}/ already");
+        }
+
+        if (is_link($link) || file_exists($link)) {
+            return $this->failed('public/'.Assets::LINK." exists and is not the link to {$folder}/. Remove it and run the command again.");
+        }
+
+        if (! is_dir(dirname($link))) {
+            @mkdir(dirname($link), 0755, true);
+        }
+
+        if (! Assets::link($link, base_path($folder))) {
+            return $this->failed('public/'.Assets::LINK.' could not be created');
+        }
+
+        $this->components->info('public/'.Assets::LINK." links to {$folder}/ now. Commit the link, so every deploy has it.");
+
+        return true;
     }
 
     private function write(string $file, string $content, string $done): bool

@@ -3,7 +3,7 @@
 use Illuminate\Testing\PendingCommand;
 
 /*
- * php artisan nera:install. The asset link is open until session 3.
+ * php artisan nera:install.
  */
 
 const BLOCK = "content:\n    pages: pages\n    assets: assets\n";
@@ -154,7 +154,31 @@ it('keeps an existing config/nera.php unless --force is given', function () {
     expect(file_get_contents($site.'/config/nera.php'))->toBe(file_get_contents(__DIR__.'/../../config/nera.php'));
 });
 
-it('links the asset folder to public/nera-assets when the source is the release')->todo();
+it('links the asset folder to public/nera-assets when the source is the release', function (string $assets, string $target) {
+    $site = $this->site([
+        'config/app.yaml' => "lang: en\ncontent:\n    pages: pages\n    assets: {$assets}\n",
+        $assets.'/img/a.txt' => 'an asset',
+    ]);
+
+    $this->artisan('nera:install')->assertExitCode(0);
+
+    // Relative, so the link holds in every release it is committed to.
+    expect(readlink($site.'/public/nera-assets'))->toBe($target)
+        ->and(file_get_contents($site.'/public/nera-assets/img/a.txt'))->toBe('an asset');
+
+    $this->artisan('nera:install')->assertExitCode(0);
+
+    expect(readlink($site.'/public/nera-assets'))->toBe($target);
+})->with([['assets', '../assets'], ['docs/media files', '../docs/media files']]);
+
+it('creates no link when the source is the branch', function () {
+    $site = $this->site();
+    config(['nera.source' => 'branch']);
+
+    install()->assertExitCode(0);
+
+    expect(is_link($site.'/public/nera-assets'))->toBeFalse();
+});
 
 it('changes nothing on a second run, asks nothing and exits with 0', function () {
     $site = $this->site(['config/app.yaml' => "# mine\nname: App\n"]);
@@ -181,4 +205,16 @@ it('exits with 1 and writes nothing when config/app.yaml is not valid', function
         ->and(is_dir(dirname($site).'/outside'))->toBeFalse();
 });
 
-it('exits with 1 when public/nera-assets exists and is not its link')->todo();
+it('exits with 1 when public/nera-assets exists and is not its link', function (Closure $occupy) {
+    $site = $this->site(['public/index.php' => '', 'other/a.txt' => 'other']);
+    $occupy($site.'/public/nera-assets');
+
+    install()->expectsOutputToContain('is not the link')->assertExitCode(1);
+
+    expect(realpath($site.'/public/nera-assets'))->not->toBe($site.'/assets');
+})->with([
+    'a folder' => [fn (string $path) => mkdir($path)],
+    'a file' => [fn (string $path) => touch($path)],
+    'a link elsewhere' => [fn (string $path) => symlink('../other', $path)],
+    'a link to nothing' => [fn (string $path) => symlink('../nothing', $path)],
+]);

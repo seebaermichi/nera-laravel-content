@@ -21,6 +21,9 @@
         "orchestra/testbench": "^10.0 || ^11.0",
         "pestphp/pest": "^3.0 || ^4.0"
     },
+    "suggest": {
+        "ext-exif": "Gives a photo that is stored on its side the right width and height."
+    },
     "autoload": {
         "psr-4": {
             "NeraStatic\\LaravelContent\\": "src/"

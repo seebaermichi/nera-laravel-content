@@ -25,4 +25,19 @@ final class Path
 
         return true;
     }
+
+    /**
+     * The path below a folder, or null when it does not lie there or breaks
+     * the rule.
+     */
+    public static function below(string $folder, string $path): ?string
+    {
+        if (! str_starts_with($path, $folder.'/')) {
+            return null;
+        }
+
+        $rest = substr($path, strlen($folder) + 1);
+
+        return self::valid($rest) ? $rest : null;
+    }
 }
