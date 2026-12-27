@@ -90,6 +90,10 @@ it('refuses pages and assets that are the same folder or lie inside each other',
 
 it('counts a content block without a value as the block', function () {
     expect(AppYaml::parse("content:\n")->hasBlock)->toBeTrue()
+        ->and(AppYaml::parse("content:\n")->emptyBlock)->toBeTrue()
+        ->and(AppYaml::parse("content: {}\n")->emptyBlock)->toBeTrue()
+        ->and(AppYaml::parse("content:\n    pages: texts\n")->emptyBlock)->toBeFalse()
+        ->and(AppYaml::parse("lang: en\n")->emptyBlock)->toBeFalse()
         ->and(AppYaml::parse("lang: en\n")->hasBlock)->toBeFalse();
 });
 

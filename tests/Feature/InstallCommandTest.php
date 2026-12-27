@@ -44,6 +44,23 @@ it('adds the content block to an existing config/app.yaml and keeps the rest', f
     'empty' => ['', "content:\n    pages: pages\n    assets: assets\n"],
 ]);
 
+it('writes the default folders into a content block that names none', function (string $yaml, string $expected) {
+    $site = $this->site(['config/app.yaml' => $yaml]);
+
+    $this->artisan('nera:install')->assertExitCode(0);
+    expect(file_get_contents($site.'/config/app.yaml'))->toBe($expected);
+
+    $this->artisan('nera:install')->assertExitCode(0);
+    expect(file_get_contents($site.'/config/app.yaml'))->toBe($expected);
+})->with([
+    'no value' => ["lang: fr\ncontent:\n", "lang: fr\ncontent:\n    pages: pages\n    assets: assets\n"],
+    'no value, more below' => ["# mine\ncontent:\nname:  'App'\n", "# mine\ncontent:\n    pages: pages\n    assets: assets\nname:  'App'\n"],
+    'no value, a comment' => ["content:   # folders\nlang: fr\n", "content: # folders\n    pages: pages\n    assets: assets\nlang: fr\n"],
+    'an empty mapping' => ["lang: fr\ncontent: {}", "lang: fr\ncontent:\n    pages: pages\n    assets: assets"],
+    'a tilde' => ["content: ~\n", "content:\n    pages: pages\n    assets: assets\n"],
+    'not changed: a flow file' => ["{lang: fr, content: {}}\n", "{lang: fr, content: {}}\n"],
+]);
+
 it('leaves an existing content block alone', function () {
     $yaml = "lang: fr\ncontent:   {pages: texts}   # mine\n";
     $site = $this->site(['config/app.yaml' => $yaml]);

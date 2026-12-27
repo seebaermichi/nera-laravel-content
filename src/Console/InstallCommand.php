@@ -38,14 +38,47 @@ final class InstallCommand extends Command
             return $this->write($file, 'lang: '.config('app.locale')."\n".$block, AppYaml::FILE.' written');
         }
 
-        if (AppYaml::read(base_path())->hasBlock) {
+        $appYaml = AppYaml::read(base_path());
+        $yaml = (string) file_get_contents($file);
+
+        if ($appYaml->emptyBlock) {
+            return $this->fillBlock($file, $yaml);
+        }
+
+        if ($appYaml->hasBlock) {
             return $this->skip(AppYaml::FILE.' has a content block already');
         }
 
-        $yaml = (string) file_get_contents($file);
         $gap = $yaml === '' || str_ends_with($yaml, "\n") ? '' : "\n";
 
         return $this->write($file, $yaml.$gap.$block, 'content block added to '.AppYaml::FILE);
+    }
+
+    /**
+     * Writes the default folders into a `content` block that names none, so
+     * the file says what applies. Every other line stays as it is.
+     */
+    private function fillBlock(string $file, string $yaml): bool
+    {
+        $filled = preg_replace_callback(
+            '/^content:[ \t]*(?:~|null|\{[ \t]*\})?[ \t]*(#[^\r\n]*)?$/m',
+            fn (array $line): string => 'content:'.(isset($line[1]) ? ' '.$line[1] : '')."\n    pages: ".AppYaml::PAGES."\n    assets: ".AppYaml::ASSETS,
+            $yaml,
+            1,
+            $count,
+        );
+
+        try {
+            $written = $count === 1 && is_string($filled) && ! AppYaml::parse($filled)->emptyBlock;
+        } catch (InvalidConfiguration) {
+            $written = false;
+        }
+
+        if (! $written || ! is_string($filled)) {
+            return $this->skip('the empty content block of '.AppYaml::FILE.' is written in a way this command does not change');
+        }
+
+        return $this->write($file, $filled, 'default folders written into the content block of '.AppYaml::FILE);
     }
 
     private function folders(): bool

@@ -29,6 +29,8 @@ final class AppYaml
         public readonly string $assets,
         /** Whether the file has a `content` block. */
         public readonly bool $hasBlock,
+        /** Whether that block names no folder at all (`content:`, `content: {}`). */
+        public readonly bool $emptyBlock,
     ) {}
 
     /**
@@ -79,7 +81,7 @@ final class AppYaml
             throw InvalidConfiguration::in(self::FILE, 'content', '`pages` and `assets` must be two folders, neither inside the other');
         }
 
-        return new self($lang, $pages, $assets, $hasBlock);
+        return new self($lang, $pages, $assets, $hasBlock, $hasBlock && $content === []);
     }
 
     /**
