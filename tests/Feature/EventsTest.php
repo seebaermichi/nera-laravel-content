@@ -5,6 +5,7 @@ use Illuminate\Support\Facades\Storage;
 use NeraStatic\LaravelContent\Events\ContentSyncFailed;
 use NeraStatic\LaravelContent\Events\ContentUpdated;
 use NeraStatic\LaravelContent\Facades\Nera;
+use NeraStatic\LaravelContent\Tests\Support\Bytes;
 use NeraStatic\LaravelContent\Tests\Support\FakeHost;
 
 /*
@@ -34,8 +35,8 @@ beforeEach(function () {
         'pages/de/imprint.md' => "---\nlang: de\n---\n# Impressum\n",
         'pages/de/notes.md' => "# In a language folder without its lang\n",
         'pages/fr/elsewhere.md' => "---\nlang: de\n---\n# Never shown\n",
-        'assets/a.png' => 'a',
-        'assets/b.pdf' => 'b',
+        'assets/a.png' => Bytes::PNG.'a',
+        'assets/b.pdf' => Bytes::PDF.'b',
     ];
     $this->first = $this->host->commit($this->files);
     $this->updated = fn (): ContentUpdated => end($this->events);
@@ -68,8 +69,8 @@ it('fires ContentUpdated after a switch with the commit, the previous commit, th
         'pages/new.md' => "# New\n",
         // Now a page of `de`, no longer one of `en`.
         'pages/de/notes.md' => "---\nlang: de\n---\n# Notizen\n",
-        'assets/a.png' => 'changed',
-        'assets/c.jpg' => 'c',
+        'assets/a.png' => Bytes::PNG.'changed',
+        'assets/c.jpg' => Bytes::JPEG.'c',
     ] + $this->files;
     unset($files['pages/legal/terms.md'], $files['assets/b.pdf']);
     $second = $this->host->commit($files);

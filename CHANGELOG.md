@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-28
+
+### Changed
+
+-   `nera:guard` tells a commit of Nera Pro by the line `Nera-Pro: content`, which Nera Pro 1.60.0 writes as the last line of every commit to a content project. The line it read before, `Edited in the Nera Pro editor.`, was only in the commit of an edited page, so a new page, a restore and every commit of the media library went unchecked unless `guard.authors` named the address. Commits made before Nera Pro 1.60.0 are told by `guard.authors` alone.
+-   A file of the asset folder is no longer judged by its last ending alone. It must start the way its type does (a JPEG as a JPEG, a PDF as a PDF), and no other part of its name may be an ending a web server runs (`team.php.jpg`). `nera:guard` refuses a commit of Nera Pro that breaks this, the live way neither fetches nor delivers such a file, and an image like that gets no `/nera-assets` address.
+
+### Fixed
+
+-   `nera:export` left one session behind for every address it rendered when the session driver stores sessions (`file`, `database`). It removes them now.
+
 ## [1.2.1] - 2026-12-28
 
 ### Changed

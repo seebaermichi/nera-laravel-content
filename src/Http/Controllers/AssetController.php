@@ -24,12 +24,12 @@ final class AssetController
     {
         $type = Assets::TYPES[strtolower(pathinfo($path, PATHINFO_EXTENSION))] ?? null;
 
-        if ($type === null || ! Path::valid($path)) {
+        if ($type === null || ! Path::valid($path) || ! Assets::allowed($path)) {
             throw new NotFoundHttpException;
         }
 
         $headers = [
-            // By the ending alone: nothing in the file decides what it is.
+            // By the ending: what is stored or lies in the release starts as that type does.
             'Content-Type' => $type,
             'X-Content-Type-Options' => 'nosniff',
             'Cache-Control' => 'public, max-age=300',

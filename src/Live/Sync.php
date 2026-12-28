@@ -212,6 +212,11 @@ final class Sync
                 throw new SyncFailed('content', "The content folder and the asset folder hold more than {$this->bytes} bytes.");
             }
 
+            // A script under the name of a picture is not there for the package.
+            if ($kind === Store::ASSETS && ! Assets::genuine($path, $content)) {
+                continue;
+            }
+
             $store->put($store->path($commit, $kind, $path), $content);
 
             if ($kind === Store::PAGES) {

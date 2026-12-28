@@ -2,6 +2,7 @@
 
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Support\Facades\Artisan;
+use NeraStatic\LaravelContent\Tests\Support\Bytes;
 use NeraStatic\LaravelContent\Tests\Support\Repository;
 
 /*
@@ -33,7 +34,7 @@ it('passes a Nera Pro commit that changes Markdown in the content folder', funct
 });
 
 it('passes a Nera Pro commit that adds an allowed file to the asset folder', function () {
-    $this->repository->commit(['assets/img/photo.JPG' => 'x', 'assets/terms.pdf' => 'x'], Repository::NERA_PRO);
+    $this->repository->commit(['assets/img/photo.JPG' => Bytes::JPEG, 'assets/terms.pdf' => Bytes::PDF, 'assets/img/Screenshot 2026-12-28 at 10.30.15.png' => Bytes::PNG], Repository::NERA_PRO);
 
     expect(($this->guard)()[0])->toBe(0);
 });
@@ -103,6 +104,38 @@ it('fails when a Nera Pro commit renames a file into the content folder', functi
     expect($exit)->toBe(1)->and($output)->toContain('routes/web.php');
 });
 
+it('refuses a Nera Pro commit with an asset that is not what its name says', function (string $path, string $content) {
+    $commit = $this->repository->commit(['pages/imprint.md' => "# Fine\n", $path => $content], Repository::NERA_PRO);
+
+    [$exit, $output] = ($this->guard)();
+
+    expect($exit)->toBe(1)->and($output)->toContain('rule 1  '.substr($commit, 0, 10).'  '.$path)
+        ->and(substr_count($output, 'rule 1'))->toBe(1);
+})->with([
+    'PHP named as a JPEG' => ['assets/img/photo.jpg', '<?php echo 1;'],
+    'HTML named as a PNG' => ['assets/page.png', '<!doctype html><script></script>'],
+    'an SVG named as a GIF' => ['assets/logo.gif', '<svg xmlns="http://www.w3.org/2000/svg"/>'],
+    'a PNG named as a PDF' => ['assets/terms.pdf', Bytes::PNG],
+    'an MP4 named as an AVIF' => ['assets/a.avif', "\x00\x00\x00\x18ftypisom\x00\x00\x00\x00mp41"],
+    'an empty file' => ['assets/a.webp', ''],
+    'a real JPEG whose name carries .php' => ['assets/img/team.php.jpg', Bytes::JPEG],
+    'a real PNG whose name carries .PHP8' => ['assets/img/team.PHP8.2026.png', Bytes::PNG],
+    'a real PDF whose name carries .sh' => ['assets/run.sh.pdf', Bytes::PDF],
+]);
+
+it('passes a Nera Pro commit with every allowed type, and one that removes a file that is none', function () {
+    $this->repository->commit(['assets/old.jpg' => '<?php // put there by a developer']);
+    $from = $this->repository->git('rev-parse', 'HEAD');
+    $this->repository->commit([
+        'assets/a.jpg' => Bytes::JPEG, 'assets/a.jpeg' => Bytes::JPEG, 'assets/a.png' => Bytes::PNG, 'assets/a.gif' => Bytes::GIF,
+        'assets/a.webp' => Bytes::WEBP, 'assets/a.avif' => Bytes::AVIF, 'assets/a.pdf' => Bytes::PDF, 'assets/php.jpg' => Bytes::JPEG,
+        'assets/b.avif' => "\x00\x00\x00\x1Cftypmif1\x00\x00\x00\x00mif1avifmiaf",
+        'assets/old.jpg' => null,
+    ], Repository::NERA_PRO);
+
+    expect(($this->guard)($from)[0])->toBe(0);
+});
+
 it('knows a Nera Pro commit by the author or committer address in guard.authors', function (string $address) {
     config(['nera.guard.authors' => [$address]]);
     $this->repository->commit(['routes/web.php' => 'x'], author: 'nera@example.com');
@@ -117,7 +150,9 @@ it('knows a Nera Pro commit by the line in its message', function (string $messa
 })->with([
     'as Nera Pro writes it' => [Repository::NERA_PRO, 1],
     'with more below' => [Repository::NERA_PRO."\n\nCo-Authored-By: A <a@example.com>", 1],
-    'only quoted in a sentence' => ['Look for "Edited in the Nera Pro editor." in a message', 0],
+    'only quoted in a sentence' => ['Look for "Nera-Pro: content" in a message', 0],
+    'the line that says what happened, alone' => ["Update a page\n\nEdited in the Nera Pro editor.", 0],
+    'with space around it' => ["Create a page\n\nCreated in the Nera Pro editor.\n\n  Nera-Pro: content \r\n", 1],
 ]);
 
 it('passes any commit of somebody else', function () {
@@ -160,7 +195,7 @@ it('reads the folders from config/app.yaml as it was before the commit', functio
 
 it('takes the default folders when there was no config/app.yaml', function () {
     $from = $this->repository->commit(['config/app.yaml' => null]);
-    $this->repository->commit(['pages/a.md' => 'x', 'assets/a.png' => 'x'], Repository::NERA_PRO);
+    $this->repository->commit(['pages/a.md' => 'x', 'assets/a.png' => Bytes::PNG], Repository::NERA_PRO);
 
     expect(($this->guard)($from)[0])->toBe(0);
 });
@@ -246,7 +281,7 @@ describe('rule 2 (source: branch)', function () {
     it('passes on main when every changed content file equals the content branch (source: branch)', function () {
         ($this->merge)();
         $from = $this->repository->git('rev-parse', 'HEAD');
-        ($this->content)(['pages/imprint.md' => "# Changed\n", 'assets/a.png' => 'x', 'pages/terms.md' => null]);
+        ($this->content)(['pages/imprint.md' => "# Changed\n", 'assets/a.png' => Bytes::PNG, 'pages/terms.md' => null]);
         ($this->merge)();
         $this->repository->commit(['routes/web.php' => 'code may change on main']);
 
@@ -274,7 +309,7 @@ describe('rule 2 (source: branch)', function () {
     });
 
     it('fails on main when a changed content file differs from the content branch (source: branch)', function (array $files) {
-        ($this->content)(['pages/imprint.md' => "# Changed\n", 'assets/a.png' => 'x']);
+        ($this->content)(['pages/imprint.md' => "# Changed\n", 'assets/a.png' => Bytes::PNG]);
         ($this->merge)();
         $from = $this->repository->git('rev-parse', 'HEAD');
         $commit = $this->repository->commit($files, 'A quick fix on main');

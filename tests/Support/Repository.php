@@ -10,7 +10,7 @@ use Illuminate\Support\Facades\Process;
  */
 final class Repository
 {
-    public const NERA_PRO = "Update a page\n\nEdited in the Nera Pro editor.";
+    public const NERA_PRO = "Update a page\n\nEdited in the Nera Pro editor.\n\nNera-Pro: content";
 
     public function __construct(public readonly string $path)
     {

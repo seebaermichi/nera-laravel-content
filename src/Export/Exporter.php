@@ -268,12 +268,17 @@ final class Exporter
 
                     $request = Request::create($root.implode('/', array_map(rawurlencode(...), explode('/', $address))));
                     $response = $kernel->handle($request);
+                    $reason = $mayMiss && $response->getStatusCode() === 404 ? null : $this->unfit($request, $response);
+
+                    // The session of this request was nobody's. With the file
+                    // or the database driver it would lie there until it expires.
+                    if ($request->hasSession()) {
+                        $request->session()->getHandler()->destroy($request->session()->getId());
+                    }
 
                     if ($mayMiss && $response->getStatusCode() === 404) {
                         continue;
                     }
-
-                    $reason = $this->unfit($request, $response);
                 }
 
                 if ($reason !== null) {

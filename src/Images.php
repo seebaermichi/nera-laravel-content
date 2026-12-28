@@ -35,7 +35,8 @@ final class Images
 
     /**
      * The file of a path below a folder, or null: missing, behind a link
-     * that leaves the folder, or of a type that is not allowed.
+     * that leaves the folder, of a type that is not allowed, or not what its
+     * name says.
      */
     public static function file(string $folder, string $path): ?string
     {
@@ -43,7 +44,7 @@ final class Images
         $file = realpath($folder.'/'.$path);
 
         return Path::valid($path) && $root !== false && $file !== false && is_file($file)
-            && str_starts_with($file, $root.DIRECTORY_SEPARATOR) && Assets::allowed($path) && Assets::allowed($file) ? $file : null;
+            && str_starts_with($file, $root.DIRECTORY_SEPARATOR) && Assets::allowed($path) && Assets::allowed($file) && Assets::genuineFile($file) ? $file : null;
     }
 
     /**

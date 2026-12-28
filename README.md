@@ -349,7 +349,12 @@ Add `max-width: 100%; height: auto` for images to your CSS, so a large one shrin
 
 A link is never rewritten. To link to a document in the asset folder, write its full address: `[Terms](/nera-assets/terms.pdf)`.
 
-Allowed file types are `jpg`, `jpeg`, `png`, `gif`, `webp`, `avif` and `pdf`. SVG is not: it can hold a script that would run on the domain of your app. The package leaves an image of another type alone, but **the web server delivers whatever lies in the linked folder**. [`nera:guard`](#check-the-deploy-neraguard) checks what Nera Pro puts there; what you commit yourself is up to you. In [the live way](#the-live-way) the package delivers the folder itself, and only these types.
+Allowed file types are `jpg`, `jpeg`, `png`, `gif`, `webp`, `avif` and `pdf`. SVG is not: it can hold a script that would run on the domain of your app. The ending alone does not make a file an allowed one:
+
+-   The file starts the way its type does, a JPEG as a JPEG and a PDF as a PDF. A script renamed to `photo.jpg` is no image.
+-   No other part of the name is an ending a web server runs: `team.php.jpg` is refused, `team.2026.jpg` is fine. An Apache with `AddHandler` runs a file with `.php` anywhere in its name.
+
+Nera Pro commits no other file, and re-encodes every image before it commits it. The package leaves a file alone that breaks one of these rules, but **the web server delivers whatever lies in the linked folder**. [`nera:guard`](#check-the-deploy-neraguard) checks what Nera Pro puts there; what you commit yourself is up to you. In [the live way](#the-live-way) the package delivers the folder itself, and only these types.
 
 ### Tables under a strict content security policy
 
@@ -576,7 +581,7 @@ With GitHub Actions, set `fetch-depth: 0` for `actions/checkout` and use `"$GITH
 
 **After a refused commit,** look at what happened and revert it. The refused commit stays in the range, also after the revert: deploy once without the line, or move the fixed commit of the pipeline on to the revert.
 
-**How a commit of Nera Pro is recognized:** by the line `Edited in the Nera Pro editor.` in its message, or by the address of its author or committer in `guard.authors`. The project page in Nera Pro names the address:
+**How a commit of Nera Pro is recognized:** by the line `Nera-Pro: content`, the last of the message of every commit Nera Pro makes to your repository, or by the address of its author or committer in `guard.authors`. The project page in Nera Pro names the address:
 
 ```php
 'guard' => [

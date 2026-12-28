@@ -182,6 +182,23 @@ it('refuses a page that holds the CSRF token of a session', function () {
         ->and(array_keys(($this->files)()))->toEqualCanonicalizing(['imprint/index.html']);
 });
 
+it('leaves no session behind, of a written page, a refused one or a missing one', function () {
+    $sessions = sys_get_temp_dir().'/nera-sessions-'.bin2hex(random_bytes(4));
+    mkdir($sessions);
+    config(['session.driver' => 'file', 'session.files' => $sessions]);
+
+    Route::view('/contact', 'form')->middleware('web')->neraStatic();
+    Route::neraPages('/{locale}/info', layout: 'layout')->middleware(['web', 'locale'])->neraStatic(['locale' => ['en', 'de']]);
+
+    [$exit] = ($this->export)();
+
+    expect($exit)->toBe(1)
+        ->and(array_keys(($this->files)()))->toContain('en/info/imprint/index.html', 'de/info/imprint/index.html')
+        ->and(array_diff((array) scandir($sessions), ['.', '..']))->toBe([]);
+
+    (new Filesystem)->deleteDirectory($sessions);
+});
+
 it('does not write a 404, a redirect, an error or what is no HTML', function () {
     Route::view('/gone', 'imprint')->neraStatic();
     Route::get('/moved', fn () => redirect('/imprint'))->neraStatic();

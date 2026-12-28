@@ -13,8 +13,8 @@ use RuntimeException;
 
 final class GuardCommand extends Command
 {
-    /** The line Nera Pro writes into the message of each of its commits. */
-    private const LINE = 'Edited in the Nera Pro editor.';
+    /** The line Nera Pro ends the message of each of its commits to a content project with. */
+    private const LINE = 'Nera-Pro: content';
 
     protected $signature = 'nera:guard
         {from : The commit that is live, or any older one}
@@ -100,8 +100,8 @@ final class GuardCommand extends Command
             $checked++;
             $appYaml = $this->appYaml($git, $parent);
 
-            foreach ($this->changes($git, $parent, $commit) as [$mode, $path]) {
-                if (! $this->allowed($appYaml, $mode, $path)) {
+            foreach ($this->changes($git, $parent, $commit) as [$mode, $path, $blob]) {
+                if (! $this->allowed($git, $appYaml, $mode, $path, $blob)) {
                     $refused[] = [1, $commit, $path];
                 }
             }
@@ -226,14 +226,14 @@ final class GuardCommand extends Command
     }
 
     /**
-     * Mode and path of every file a commit changed against its first parent,
-     * a renamed one with its old and its new path.
+     * Mode, path and new blob of every file a commit changed against its
+     * first parent, a renamed one with its old and its new path.
      *
-     * @return list<array{string, string}>
+     * @return list<array{string, string, string}>
      */
     private function changes(Git $git, string $parent, string $commit): array
     {
-        $output = $git->run('diff-tree', '-r', '-z', '--raw', '--no-renames', '--ignore-submodules=none', '--no-commit-id',
+        $output = $git->run('diff-tree', '-r', '-z', '--raw', '--no-abbrev', '--no-renames', '--ignore-submodules=none', '--no-commit-id',
             ...($parent === '' ? ['--root', $commit] : [$parent, $commit]))
             ?? throw new RuntimeException("the changes of {$commit} could not be read.");
         $fields = explode("\0", $output);
@@ -241,13 +241,17 @@ final class GuardCommand extends Command
 
         // `:<old mode> <new mode> <old hash> <new hash> <status>`, then the path.
         for ($i = 0; isset($fields[$i + 1]); $i += 2) {
-            $changes[] = [explode(' ', $fields[$i])[1], $fields[$i + 1]];
+            [, $mode, , $blob] = explode(' ', $fields[$i]);
+            $changes[] = [$mode, $fields[$i + 1], $blob];
         }
 
         return $changes;
     }
 
-    private function allowed(AppYaml $appYaml, string $mode, string $path): bool
+    /**
+     * @throws RuntimeException when a written asset cannot be read
+     */
+    private function allowed(Git $git, AppYaml $appYaml, string $mode, string $path, string $blob): bool
     {
         // A regular file or a removed one: over a link or a submodule the web
         // server would deliver what lies outside the folder.
@@ -258,6 +262,16 @@ final class GuardCommand extends Command
         $page = Path::below($appYaml->pages, $path);
         $asset = Path::below($appYaml->assets, $path);
 
-        return ($page !== null && str_ends_with($page, '.md')) || ($asset !== null && Assets::allowed($asset));
+        if ($page !== null && str_ends_with($page, '.md')) {
+            return true;
+        }
+
+        if ($asset === null || ! Assets::allowed($asset)) {
+            return false;
+        }
+
+        // A removed file holds nothing; a written one starts as its name says.
+        return $mode === '000000' || Assets::genuine($asset, $git->run('cat-file', 'blob', $blob)
+            ?? throw new RuntimeException("{$path} could not be read as the commit wrote it."));
     }
 }

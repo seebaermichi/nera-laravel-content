@@ -10,6 +10,7 @@ use NeraStatic\LaravelContent\Events\ContentUpdated;
 use NeraStatic\LaravelContent\Facades\Nera;
 use NeraStatic\LaravelContent\Live\Sync;
 use NeraStatic\LaravelContent\Nera as Package;
+use NeraStatic\LaravelContent\Tests\Support\Bytes;
 use NeraStatic\LaravelContent\Tests\Support\FakeHost;
 
 /*
@@ -99,7 +100,10 @@ it('stores only Markdown from the content folder and allowed file types from the
         'docs/assets/.htaccess' => 'x',
         'docs/assets/link.png' => '../../.env',
         'docs/assets/module.png' => 'x',
-        'docs/assets/PHOTO.JPG' => 'x',
+        'docs/assets/PHOTO.JPG' => Bytes::JPEG,
+        'docs/assets/script.jpg' => '<?php echo "no picture";',
+        'docs/assets/page.png' => '<!doctype html><script></script>',
+        'docs/assets/team.php.jpg' => Bytes::JPEG,
     ]);
 
     $this->artisan('nera:sync')->assertExitCode(0);
@@ -324,7 +328,7 @@ it('never stores a path that leaves its folder', function (string $folder, strin
 ]);
 
 it('serves assets of the active state under /nera-assets', function () {
-    $this->site(['docs/assets/img/photo.png' => 'from the release', 'docs/assets/only-here.png' => 'x']);
+    $this->site(['docs/assets/img/photo.png' => Bytes::PNG.'from the release', 'docs/assets/only-here.png' => Bytes::PNG]);
 
     // Without a state: the files of the release.
     $this->get('/nera-assets/img/photo.png')->assertOk()->assertHeader('Content-Type', 'image/png');
@@ -343,7 +347,7 @@ it('serves assets of the active state under /nera-assets', function () {
 });
 
 it('serves nothing but allowed file types below the asset folder', function (string $path) {
-    $this->site(['docs/assets/logo.svg' => '<svg/>', 'docs/assets/.hidden.png' => 'x', '.env' => 'SECRET']);
+    $this->site(['docs/assets/logo.svg' => '<svg/>', 'docs/assets/.hidden.png' => Bytes::PNG, 'docs/assets/script.png' => '<?php', 'docs/assets/team.php.png' => Bytes::PNG, '.env' => 'SECRET']);
     $this->host->commit($this->files + ['docs/assets/logo.svg' => '<svg/>']);
     $this->disk->put('nera/secret.png', 'x');
 
@@ -354,7 +358,7 @@ it('serves nothing but allowed file types below the asset folder', function (str
     $this->disk->put("nera/{$this->host->head}/secret.png", 'x');
 
     $this->get('/nera-assets/'.$path)->assertNotFound();
-})->with(['logo.svg', '.hidden.png', '../secret.png', '..%2Fsecret.png', '../pages/imprint.md', 'img/../../manifest.json', '../../../.env', 'img', '']);
+})->with(['logo.svg', '.hidden.png', 'script.png', 'team.php.png', '../secret.png', '..%2Fsecret.png', '../pages/imprint.md', 'img/../../manifest.json', '../../../.env', 'img', '']);
 
 it('runs the sync in the request of the webhook with the queue driver sync, and says so to nobody but the host', function () {
     $commit = $this->host->commit(['docs/pages/imprint.md' => "# Pushed\n"]);

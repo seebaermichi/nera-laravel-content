@@ -2,6 +2,7 @@
 
 use NeraStatic\LaravelContent\Assets;
 use NeraStatic\LaravelContent\Facades\Nera;
+use NeraStatic\LaravelContent\Tests\Support\Bytes;
 
 /*
  * Images and the asset folder.
@@ -32,7 +33,8 @@ beforeEach(function () {
     $this->site([
         'assets/img/photo.png' => png(1600, 900),
         'assets/img/ä photo.PNG' => png(20, 10),
-        'assets/img/broken.png' => 'no image',
+        'assets/img/broken.png' => Bytes::PNG.'cut off',
+        'assets/img/script.png' => '<?php echo "no image";',
         'assets/img/logo.svg' => '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>',
         'assets/img/page.html' => 'no',
         'assets/.hidden/photo.png' => png(1, 1),
@@ -75,6 +77,10 @@ it('leaves an image alone whose file lies outside the asset folder behind a link
 it('leaves an absolute address alone', function (string $src) {
     expect(($this->render)("![x]({$src})"))->toBe("<p><img src=\"{$src}\" alt=\"x\"></p>\n");
 })->with(['https://example.com/img/photo.png', '//img/photo.png']);
+
+it('leaves an image alone that is not what its name says', function () {
+    expect(($this->render)('![x](/img/script.png)'))->toBe("<p><img src=\"/img/script.png\" alt=\"x\"></p>\n");
+});
 
 it('adds width, height and loading="lazy" to an image from the asset folder', function () {
     expect(($this->render)("![](/img/photo.png)\n\nText ![](/img/broken.png)"))->toBe(
