@@ -148,7 +148,7 @@ it('answers a push to the content branch that touches the content folder with 20
     ($this->github)()->assertStatus(202);
 
     Queue::assertPushed(SyncContent::class, 1);
-    Queue::assertPushed(fn (SyncContent $job): bool => $job->commit === $this->commit && $job->queue === null && $job->connection === null);
+    Queue::assertPushed(fn (SyncContent $job): bool => $job->queue === null && $job->connection === null);
     Event::assertNotDispatched(ContentSyncFailed::class);
 });
 
@@ -234,11 +234,10 @@ it('answers only to POST', function () {
     $this->get('/nera/webhook')->assertStatus(405);
 });
 
-it('syncs the commit the push names, not the head of the branch', function () {
+it('syncs the head of the branch, whatever commit the push names', function () {
     $host = new FakeHost;
-    $named = $host->commit(['docs/pages/imprint.md' => "# Named\n"]);
+    $older = $host->commit(['docs/pages/imprint.md' => "# Older\n"]);
     $host->commit(['docs/pages/imprint.md' => "# Head\n"]);
-    $this->commit = $named;
 
     // What a queue worker does with each job, the last one first.
     $work = fn () => app()->call([Queue::pushed(SyncContent::class)->last(), 'handle']);
@@ -246,13 +245,98 @@ it('syncs the commit the push names, not the head of the branch', function () {
     ($this->github)()->assertStatus(202);
     $work();
 
-    expect(Nera::page('imprint')->html())->toBe("<h1>Named</h1>\n");
+    expect(Nera::page('imprint')->html())->toBe("<h1>Head</h1>\n");
 
-    // The same delivery again: the commit is live already, nothing is fetched.
-    $requests = Http::recorded()->count();
+    // A delivery that arrives late, or again, names an older commit: the head stays live.
+    $this->commit = $older;
     ($this->github)()->assertStatus(202);
     $work();
 
-    expect(Http::recorded()->count())->toBe($requests);
+    expect(Nera::page('imprint')->html())->toBe("<h1>Head</h1>\n");
     Event::assertDispatchedTimes(ContentUpdated::class, 1);
+    Event::assertNotDispatched(ContentSyncFailed::class);
+});
+
+/*
+ * The signing token of GitLab (Standard Webhooks).
+ */
+
+/** The headers GitLab sends with a signing token: id, time stamp and signature. */
+function signedByGitLab(string $body, string $key = 'the key of the hook', ?int $time = null, string $id = 'msg_1'): array
+{
+    $time ??= now()->getTimestamp();
+
+    return [
+        'X-Gitlab-Token' => null,
+        'webhook-id' => $id,
+        'webhook-timestamp' => (string) $time,
+        'webhook-signature' => 'v1,'.base64_encode(hash_hmac('sha256', "{$id}.{$time}.{$body}", $key, true)),
+    ];
+}
+
+/** A push as GitLab delivers it. */
+function gitLabPush(string $commit): string
+{
+    return json_encode(['ref' => 'refs/heads/content', 'after' => $commit, 'project' => ['path_with_namespace' => 'acme/app']]);
+}
+
+it('takes a GitLab delivery signed with the signing token', function () {
+    config(['nera.webhook_secret' => 'whsec_'.base64_encode('the key of the hook')]);
+    $body = gitLabPush($this->commit);
+
+    ($this->gitlab)([], signedByGitLab($body), $body)->assertStatus(202);
+
+    // GitLab may send several signatures; one of them has to fit.
+    $headers = signedByGitLab($body);
+    $headers['webhook-signature'] = 'v1,'.base64_encode('another').' '.$headers['webhook-signature'];
+    ($this->gitlab)([], $headers, $body)->assertStatus(202);
+
+    Queue::assertPushed(SyncContent::class, 2);
+    Event::assertNotDispatched(ContentSyncFailed::class);
+});
+
+it('refuses a GitLab delivery that the signing token did not sign with 403', function (Closure $headers, ?string $sent = null) {
+    $token = 'whsec_'.base64_encode('the key of the hook');
+    config(['nera.webhook_secret' => $token]);
+    $body = gitLabPush($this->commit);
+
+    ($this->gitlab)([], $headers($body, $token), $sent ?? $body)->assertForbidden();
+
+    Queue::assertNothingPushed();
+    Event::assertDispatched(fn (ContentSyncFailed $event): bool => $event->reason === 'unauthorized_delivery');
+})->with([
+    'another key' => [fn (string $body) => signedByGitLab($body, 'another key')],
+    'no signature' => [fn (string $body) => ['webhook-signature' => null] + signedByGitLab($body)],
+    'no id' => [fn (string $body) => ['webhook-id' => null] + signedByGitLab($body)],
+    'no time stamp' => [fn (string $body) => ['webhook-timestamp' => null] + signedByGitLab($body)],
+    'a time stamp that is no number' => [fn (string $body) => ['webhook-timestamp' => 'now'] + signedByGitLab($body)],
+    'another id than the signed one' => [fn (string $body) => ['webhook-id' => 'msg_2'] + signedByGitLab($body)],
+    'another time stamp than the signed one' => [fn (string $body) => ['webhook-timestamp' => (string) (now()->getTimestamp() + 1)] + signedByGitLab($body)],
+    'a body changed after it was signed' => [fn (string $body) => signedByGitLab($body), gitLabPush(str_repeat('2b', 20))],
+    'a signature without its version' => [fn (string $body) => ['webhook-signature' => substr(signedByGitLab($body)['webhook-signature'], 3)] + signedByGitLab($body)],
+    'a delivery recorded ten minutes ago' => [fn (string $body) => signedByGitLab($body, time: now()->getTimestamp() - 600)],
+    'a delivery from ten minutes ahead' => [fn (string $body) => signedByGitLab($body, time: now()->getTimestamp() + 600)],
+    'the signing token as a plain token' => [fn (string $body, string $token) => ['X-Gitlab-Token' => $token]],
+    'the key as a plain token' => [fn () => ['X-Gitlab-Token' => 'the key of the hook']],
+]);
+
+it('refuses every delivery when the signing token holds no key', function (string $token) {
+    config(['nera.webhook_secret' => $token]);
+    $body = gitLabPush($this->commit);
+
+    ($this->gitlab)([], signedByGitLab($body, ''), $body)->assertForbidden();
+    ($this->gitlab)([], ['X-Gitlab-Token' => $token], $body)->assertForbidden();
+
+    Queue::assertNothingPushed();
+})->with(['nothing after the prefix' => ['whsec_'], 'no base64' => ['whsec_not base64!']]);
+
+it('takes a signed delivery a few minutes old, and reads a plain secret as before', function () {
+    config(['nera.webhook_secret' => 'whsec_'.base64_encode('the key of the hook')]);
+    $body = gitLabPush($this->commit);
+
+    ($this->gitlab)([], signedByGitLab($body, time: now()->getTimestamp() - 240), $body)->assertStatus(202);
+
+    // GitHub signs with the secret as it is, whatever it begins with.
+    config(['nera.host' => 'github']);
+    ($this->github)([], [], 'whsec_'.base64_encode('the key of the hook'))->assertStatus(202);
 });

@@ -146,7 +146,7 @@ git push origin main:refs/heads/content
 
 **3. Protect the main branch** at the host, so that a push to it is refused, from Nera Pro too:
 
--   *GitLab:* Settings → Repository → Protected branches. For `main` set **Allowed to push and merge** to **No one** and **Allowed to merge** to **Maintainers**. The default is not enough: it lets every Maintainer push, and the token of Nera Pro is one.
+-   *GitLab:* Settings → Repository → Protected branches (in newer versions: Branch rules). For `main` set **Allowed to push and merge** to **No one** and **Allowed to merge** to **Maintainers**. The default is not enough: it lets every Maintainer push, and the token of Nera Pro is one.
 -   *GitHub:* Settings → Rules → Rulesets. Add a branch ruleset for the default branch with **Require a pull request before merging**, and leave Nera Pro out of the bypass list.
 
 Your own changes go through a merge request then, too.
@@ -183,15 +183,9 @@ NERA_HOST=github
 NERA_REPOSITORY=acme/app
 NERA_BRANCH=content
 NERA_TOKEN=
-# a long random text, the same as in the webhook
+# the secret of the webhook, see step 5
 NERA_WEBHOOK_SECRET=
 NERA_DISK=local
-```
-
-This prints a secret:
-
-```bash
-php -r "echo bin2hex(random_bytes(32)), PHP_EOL;"
 ```
 
 Leave `NERA_SOURCE` out of your local `.env`: the package reads the files you are working on then.
@@ -207,7 +201,16 @@ In the live way the package delivers the asset folder itself; a link would hide 
 **5. Add the webhook** at the host. The address is `https://your-app.example/nera/webhook`.
 
 -   *GitHub:* Settings → Webhooks → Add webhook. **Content type** `application/json`, **Secret** the value of `NERA_WEBHOOK_SECRET`, **Just the push event**.
--   *GitLab:* Settings → Webhooks → Add new webhook. **Secret token** the value of `NERA_WEBHOOK_SECRET`, trigger **Push events**, for the branch `content`.
+-   *GitLab:* Settings → Webhooks → Add new webhook. Choose **Generate signing token** and put the token GitLab shows, it begins with `whsec_`, into `NERA_WEBHOOK_SECRET`; GitLab shows it once. Trigger **Push events**, for the branch `content`.
+-   *A GitLab before 19.0* has no signing token. Enter a long random text of your own as **Secret token** and as `NERA_WEBHOOK_SECRET`.
+
+For GitHub and for a secret token, this prints a secret:
+
+```bash
+php -r "echo bin2hex(random_bytes(32)), PHP_EOL;"
+```
+
+The package checks what the secret is made for: GitHub's signature of the body, GitLab's signature of id, time stamp and body (not older than five minutes), or the plain secret token. With a signing token in `NERA_WEBHOOK_SECRET` it takes nothing but a signature.
 
 The route takes no session and no CSRF token and allows 60 requests a minute.
 
@@ -227,9 +230,9 @@ Schedule::command('nera:sync')->everyTenMinutes();
 
 **7. Run a queue worker.** The webhook answers at once and leaves the fetching to a job on the default queue. With the queue driver `sync` it runs in the request of the webhook.
 
-What happens on a push to the content branch that touches the content folder or the asset folder:
+What happens on a push to the content branch that touches the content folder or the asset folder. The delivery only starts it: the package asks the host for the head of the branch, so deliveries that arrive late, twice or in another order end at the newest state.
 
-1. The package fetches the Markdown files of the content folder and the allowed file types of the asset folder as they are in that commit, and checks each file against the hash Git names for it. Nothing else of the repository is fetched; links and files of other types are skipped.
+1. The package fetches the Markdown files of the content folder and the allowed file types of the asset folder as they are at the head of the content branch, and checks each file against the hash Git names for it. Nothing else of the repository is fetched; links and files of other types are skipped.
 2. It stores them on the disk under `nera/<commit>/`. Only when everything is there does it switch: from then on every request reads the new state, and the rendered pages of the old one are forgotten.
 3. It writes the [static pages](#static-pages-no-php-for-a-page) anew, if a route is marked.
 4. It fires [`ContentUpdated`](#events), and tells Nera Pro if `report.url` is set.
@@ -588,6 +591,8 @@ With GitHub Actions, set `fetch-depth: 0` for `actions/checkout` and use `"$GITH
     'authors' => ['nera-pro@example.com'],
 ],
 ```
+
+**After a squash merge** the commit on the main branch does not carry the line: the host writes a message of its own, with the user of Nera Pro's token as the author. Name that address in `guard.authors` if you squash, or the check passes the commit unread. The commits of the content branch are checked either way, where the pipeline runs for the branch.
 
 Name only an address that belongs to Nera Pro alone. If Nera Pro uses the token of a person who also commits code, leave the list empty, or that code is refused too.
 

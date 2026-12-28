@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-29
+
+### Added
+
+-   The webhook takes the signing token GitLab recommends since 19.0. Put the token GitLab generates (`whsec_…`) into `NERA_WEBHOOK_SECRET`: the package then checks the signature over id, time stamp and body of every delivery, takes none older than five minutes, and no longer takes a plain token. A secret token of your own works as before.
+
+### Changed
+
+-   A delivery to the webhook only starts the sync, which fetches the head of the content branch. Before, the sync fetched the commit the delivery named, so a delivery that arrived late or a second time put an older state live until the next `nera:sync`.
+-   The README says what a squash merge means for `nera:guard` (name the address of Nera Pro's token in `guard.authors`) and names GitLab's branch rules.
+
 ## [1.3.0] - 2026-12-28
 
 ### Changed

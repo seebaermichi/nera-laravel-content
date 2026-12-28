@@ -9,8 +9,9 @@ use Illuminate\Queue\InteractsWithQueue;
 use NeraStatic\LaravelContent\Live\Sync;
 
 /**
- * Fetches a commit of the content branch and switches to it. Queued by the
- * webhook.
+ * Fetches the head of the content branch and switches to it. Queued by the
+ * webhook, which names no commit: deliveries may arrive in any order, and
+ * each of them ends at the newest state.
  *
  * @internal
  */
@@ -23,10 +24,8 @@ final class SyncContent implements ShouldQueue
 
     public int $timeout = 600;
 
-    public function __construct(public readonly string $commit) {}
-
     public function handle(Sync $sync): void
     {
-        $sync->run($this->commit);
+        $sync->run();
     }
 }
