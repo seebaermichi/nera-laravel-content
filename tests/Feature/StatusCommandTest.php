@@ -109,7 +109,7 @@ it('warns about what is not set up', function () {
 it('prints the same as JSON with --json', function () {
     $status = ($this->status)();
 
-    expect(array_keys($status))->toBe(['exit', 'source', 'folders', 'lang', 'pages', 'html', 'commit', 'switched_at', 'ahead', 'package', 'warnings', 'errors'])
+    expect(array_keys($status))->toBe(['exit', 'source', 'folders', 'lang', 'pages', 'html', 'commit', 'switched_at', 'ahead', 'static', 'package', 'warnings', 'errors'])
         ->and($status['source'])->toBe('release')
         ->and($status['folders'])->toBe(['pages' => 'docs/pages', 'assets' => 'docs/assets'])
         ->and($status['lang'])->toBe('en')

@@ -13,6 +13,7 @@ The imprint, the privacy policy or an "About us" page is content, not code. With
 -   [Pages](#pages)
 -   [Languages](#languages)
 -   [One route for all pages](#one-route-for-all-pages)
+-   [Static pages: no PHP for a page](#static-pages-no-php-for-a-page)
 -   [Images and documents](#images-and-documents)
 -   [Raw HTML](#raw-html)
 -   [The live way: content without a deploy](#the-live-way-content-without-a-deploy)
@@ -178,6 +179,54 @@ Route::neraPages('/{locale}/info', layout: 'layouts.content')
 
 With the prefix `/`, the route matches every address. Register it last then.
 
+## Static pages: no PHP for a page
+
+A page of text is the same for every visitor, so the web server can deliver it as a file. Mark the routes whose pages it may take over:
+
+```php
+// routes/web.php
+Route::neraPages('/info', layout: 'layouts.content')->neraStatic();
+Route::view('/imprint', 'imprint')->neraStatic();
+
+// A parameter needs its values:
+Route::neraPages('/{locale}/info', layout: 'layouts.content')
+    ->middleware(SetLocale::class)
+    ->neraStatic(['locale' => ['en', 'de']]);
+```
+
+```bash
+php artisan nera:export
+```
+
+The command asks your app for every address of the marked routes, as a guest, and writes the answers to `public/nera-static/`: `/info/help` becomes `public/nera-static/info/help/index.html`. Tell the web server to look there before it starts PHP. nginx, in place of the usual line in `location /`:
+
+```nginx
+location / {
+    try_files $uri /nera-static$uri/index.html $uri/ /index.php?$query_string;
+}
+```
+
+Apache, in `public/.htaccess` above the rule that sends requests to `index.php`:
+
+```apache
+RewriteCond %{REQUEST_METHOD} ^(GET|HEAD)$
+RewriteCond %{DOCUMENT_ROOT}/nera-static%{REQUEST_URI}/index.html -f
+RewriteRule ^ nera-static%{REQUEST_URI}/index.html [L]
+```
+
+Where there is no file, Laravel answers as before, so nothing breaks when the export is missing.
+
+**Run `nera:export` in every deploy,** after `migrate` and after `artisan up`. The command removes the old files first and writes the new ones then, so a file is never older than the content once the command ran. Until then a deploy that keeps the folder (a `git pull` in place) still delivers the pages of the deploy before. In [the live way](#the-live-way-content-without-a-deploy) the package exports again after every switch, before `ContentUpdated` is fired. `php artisan nera:export --clear` removes the files. The folder ignores itself in Git.
+
+**What an exported page cannot have:** it is the same for everybody, and no middleware runs for it.
+
+-   Nothing of a visitor in the layout: no name of who is signed in, no flash message, no `@csrf`. The command refuses a page that holds the CSRF token; a signed-in state it cannot see, because it asks as a guest.
+-   The language belongs in the address (`/de/info`), not in a session or a header.
+-   The address answers every query string with the same file. Do not mark a page that reads the query.
+-   Headers that Laravel sets are not there; the web server sets its own.
+-   An address that answers with a redirect, an error or something that is no HTML is not written; the command names it and ends with 1.
+-   On several servers each one runs the export itself.
+
 ## Images and documents
 
 Put images and PDF files into the asset folder and write their path from there, with a leading slash:
@@ -253,7 +302,8 @@ What happens on a push to the content branch that touches the content folder or 
 
 1. The package fetches the Markdown files of the content folder and the allowed file types of the asset folder as they are in that commit, and checks each file against the hash Git names for it. Nothing else of the repository is fetched; links and files of other types are skipped.
 2. It stores them on the disk under `nera/<commit>/`. Only when everything is there does it switch: from then on every request reads the new state, and the rendered pages of the old one are forgotten.
-3. It fires `ContentUpdated`, and tells Nera Pro if `report.url` is set.
+3. It writes the [static pages](#static-pages-no-php-for-a-page) anew, if a route is marked.
+4. It fires `ContentUpdated`, and tells Nera Pro if `report.url` is set.
 
 **Whatever fails, the pages that were live stay live,** and `ContentSyncFailed` says why. As long as nothing was ever fetched, the pages come from the release, so the content branch should start from your main branch. The three newest states stay on the disk, older ones are removed.
 
@@ -381,6 +431,7 @@ Without an address the command does nothing and says so. It takes the commit fro
 | `nera:sync [--commit=<hash>]` | Fetches the content branch and switches to it (live way). Ends with 1 when it fails; what was live stays live. |
 | `nera:guard <from> [<to>] [--remote=origin]` | Checks the commits of Nera Pro before a deploy, and in the live way that content changed on the content branch only. |
 | `nera:report [<commit>]` | Tells Nera Pro which commit is live. |
+| `nera:export [--clear]` | Writes the pages of the routes marked with `neraStatic()` to `public/nera-static/`, for the web server. Ends with 1 when an address could not be written. |
 
 ## Configuration
 

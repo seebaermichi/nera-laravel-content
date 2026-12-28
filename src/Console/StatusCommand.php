@@ -6,6 +6,7 @@ use Illuminate\Console\Command;
 use NeraStatic\LaravelContent\AppYaml;
 use NeraStatic\LaravelContent\Assets;
 use NeraStatic\LaravelContent\Exceptions\InvalidConfiguration;
+use NeraStatic\LaravelContent\Export\Exporter;
 use NeraStatic\LaravelContent\Git;
 use NeraStatic\LaravelContent\Live\Host;
 use NeraStatic\LaravelContent\Live\Store;
@@ -16,7 +17,7 @@ use NeraStatic\LaravelContent\PageList;
 use Symfony\Component\Console\Formatter\OutputFormatter;
 
 /**
- * @phpstan-type Status array{source: ?string, folders: ?array{pages: string, assets: string}, lang: ?string, pages: ?array<string, int>, html: array{allowed: list<string>, ignored: list<string>}, commit: ?string, switched_at: ?string, ahead: ?int, package: string, warnings: list<string>, errors: list<string>}
+ * @phpstan-type Status array{source: ?string, folders: ?array{pages: string, assets: string}, lang: ?string, pages: ?array<string, int>, html: array{allowed: list<string>, ignored: list<string>}, commit: ?string, switched_at: ?string, ahead: ?int, static: array{routes: int, files: int, exported_at: ?string}, package: string, warnings: list<string>, errors: list<string>}
  */
 final class StatusCommand extends Command
 {
@@ -24,9 +25,9 @@ final class StatusCommand extends Command
 
     protected $description = 'Show where the content comes from, its pages and what is wrong with it';
 
-    public function handle(Nera $nera): int
+    public function handle(Nera $nera, Exporter $exporter): int
     {
-        $status = $this->status($nera);
+        $status = $this->status($nera, $exporter);
 
         if ($this->option('json')) {
             $this->output->writeln((string) json_encode(
@@ -43,7 +44,7 @@ final class StatusCommand extends Command
     /**
      * @return Status
      */
-    private function status(Nera $nera): array
+    private function status(Nera $nera, Exporter $exporter): array
     {
         $html = config('nera.html');
         $html = is_array($html) ? $html : false;
@@ -57,10 +58,19 @@ final class StatusCommand extends Command
             'commit' => null,
             'switched_at' => null,
             'ahead' => null,
+            'static' => ['routes' => count($exporter->marked()), 'files' => $exporter->files(), 'exported_at' => $exporter->exportedAt()],
             'package' => Nera::version(),
             'warnings' => [],
             'errors' => [],
         ];
+
+        if ($status['static']['routes'] > 0 && $status['static']['exported_at'] === null) {
+            $status['warnings'][] = 'routes are marked with neraStatic(), but nothing is exported, so Laravel answers every page: php artisan nera:export writes them';
+        }
+
+        if ($status['static']['routes'] === 0 && $exporter->exists()) {
+            $status['warnings'][] = 'public/'.Exporter::FOLDER.'/ exists, but no route is marked with neraStatic(): the web server may still deliver its pages. php artisan nera:export removes it';
+        }
 
         try {
             $status['source'] = $nera->source();
@@ -203,6 +213,13 @@ final class StatusCommand extends Command
             'Commit' => $status['commit'],
             'Package' => $status['package'],
         ];
+
+        $static = $status['static'];
+        $rows['Static export'] = $static['routes'] === 0 ? 'no route marked' : implode(', ', [
+            $static['routes'] === 1 ? '1 route' : "{$static['routes']} routes",
+            $static['files'] === 1 ? '1 page' : "{$static['files']} pages",
+            ...($static['exported_at'] === null ? [] : [$static['exported_at']]),
+        ]);
 
         if ($status['source'] === 'branch') {
             $rows['Switched'] = $status['switched_at'];

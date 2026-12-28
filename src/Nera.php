@@ -226,6 +226,25 @@ class Nera
     }
 
     /**
+     * Every page there is, in every language: of the fetched state in the
+     * live way, else of the release.
+     *
+     * @internal
+     *
+     * @return list<array{name: string, locale: string}>
+     */
+    public function pages(): array
+    {
+        $active = $this->active();
+
+        if ($active !== null) {
+            return $this->store()->manifest($active['commit'])['list'] ?? [];
+        }
+
+        return PageList::scan($this->app->basePath(), $this->appYaml()->pages, $this->lang())->pages;
+    }
+
+    /**
      * Forgets the rendered pages of a state.
      *
      * @internal

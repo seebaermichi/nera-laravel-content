@@ -10,6 +10,7 @@ use NeraStatic\LaravelContent\Assets;
 use NeraStatic\LaravelContent\Events\ContentSyncFailed;
 use NeraStatic\LaravelContent\Events\ContentUpdated;
 use NeraStatic\LaravelContent\Exceptions\InvalidConfiguration;
+use NeraStatic\LaravelContent\Export\Exporter;
 use NeraStatic\LaravelContent\Images;
 use NeraStatic\LaravelContent\Jobs\ReportCommit;
 use NeraStatic\LaravelContent\Nera;
@@ -108,6 +109,9 @@ final class Sync
         if ($active !== null && $before !== null) {
             $this->nera->forget($active, $before['pages']);
         }
+
+        // Before the event: who empties a CDN there finds the new files.
+        $this->export();
 
         $this->tidy($store, $commit, $active);
 
@@ -360,6 +364,42 @@ final class Sync
                 $keep[] = $other;
             } else {
                 $store->forget((string) $other);
+            }
+        }
+    }
+
+    /**
+     * Writes the static export anew, if a route is marked or old files lie
+     * there. When that fails no file stays, and Laravel answers every page.
+     */
+    private function export(): void
+    {
+        $log = $this->app->make('log');
+
+        try {
+            $exporter = $this->app->make(Exporter::class);
+
+            if ($exporter->marked() === [] && ! $exporter->exists()) {
+                return;
+            }
+        } catch (Throwable $e) {
+            $log->warning('Nera: the static export could not be looked at. '.$e->getMessage());
+
+            return;
+        }
+
+        try {
+            $result = $exporter->run();
+
+            foreach ([...$result->errors, ...array_map(fn (string $address, string $reason): string => "{$address} is not exported: {$reason}.", array_keys($result->failed), $result->failed)] as $message) {
+                $log->warning('Nera: static export. '.$message);
+            }
+        } catch (Throwable $e) {
+            try {
+                $exporter->clear();
+                $log->warning('Nera: the static export failed, so its folder was removed and Laravel answers every page. '.$e->getMessage());
+            } catch (Throwable $again) {
+                $log->error('Nera: the static export failed and public/'.Exporter::FOLDER.'/ could not be removed. The web server may deliver old pages from it. '.$e->getMessage().' '.$again->getMessage());
             }
         }
     }
