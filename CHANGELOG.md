@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-28
+
+### Changed
+
+-   The README is a complete guide: the three ways (simple, approval, live) step by step with the settings at GitHub and GitLab, Laravel Forge, maintenance mode, clearing a CDN from `ContentUpdated`, a chapter on security with what Nera Pro learns about a repository, all limits, and how to leave Nera Pro.
+
+### Fixed
+
+-   The README's pipeline example ran `nera:guard` with the code it was to check. It now runs it from the commit you trust.
+
 ## [1.2.0] - 2026-12-28
 
 ### Added
