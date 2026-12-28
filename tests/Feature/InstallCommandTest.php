@@ -1,6 +1,7 @@
 <?php
 
 use Illuminate\Testing\PendingCommand;
+use NeraStatic\LaravelContent\Tests\Support\Repository;
 
 /*
  * php artisan nera:install.
@@ -36,6 +37,30 @@ it('creates the content folder and the asset folder', function () {
 
     expect(is_dir($site.'/pages'))->toBeTrue()
         ->and(is_dir($site.'/assets'))->toBeTrue();
+});
+
+it('puts a .gitkeep into a folder that is empty, so Git takes it along and the link leads somewhere after a deploy', function () {
+    $site = $this->site(['docs/pages/imprint.md' => "# Imprint\n", 'config/app.yaml' => "lang: en\ncontent:\n    pages: docs/pages\n    assets: docs/assets\n"]);
+    mkdir($site.'/docs/assets');
+
+    $this->artisan('nera:install')->assertExitCode(0);
+
+    expect(file_get_contents($site.'/docs/assets/.gitkeep'))->toBe('')
+        ->and(file_exists($site.'/docs/pages/.gitkeep'))->toBeFalse()
+        ->and(readlink($site.'/public/nera-assets'))->toBe('../docs/assets');
+
+    // Git knows the asset folder now.
+    $repository = new Repository($site);
+    $repository->git('add', '--all');
+
+    expect($repository->git('ls-files', 'docs/assets', 'public/nera-assets'))->toBe("docs/assets/.gitkeep\npublic/nera-assets");
+
+    // Nothing more on a second run, and nothing when a file has arrived.
+    file_put_contents($site.'/docs/assets/a.png', 'x');
+    unlink($site.'/docs/assets/.gitkeep');
+    $this->artisan('nera:install')->assertExitCode(0);
+
+    expect(file_exists($site.'/docs/assets/.gitkeep'))->toBeFalse();
 });
 
 it('creates the folders an existing config/app.yaml names', function () {

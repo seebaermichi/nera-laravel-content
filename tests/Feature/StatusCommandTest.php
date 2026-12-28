@@ -2,10 +2,11 @@
 
 use Illuminate\Support\Facades\Artisan;
 use NeraStatic\LaravelContent\Facades\Nera;
+use NeraStatic\LaravelContent\Tests\Support\FakeHost;
 use NeraStatic\LaravelContent\Tests\Support\Repository;
 
 /*
- * php artisan nera:status. The live way is open until session 8.
+ * php artisan nera:status.
  */
 
 beforeEach(function () {
@@ -108,7 +109,7 @@ it('warns about what is not set up', function () {
 it('prints the same as JSON with --json', function () {
     $status = ($this->status)();
 
-    expect(array_keys($status))->toBe(['exit', 'source', 'folders', 'lang', 'pages', 'html', 'commit', 'package', 'warnings', 'errors'])
+    expect(array_keys($status))->toBe(['exit', 'source', 'folders', 'lang', 'pages', 'html', 'commit', 'switched_at', 'ahead', 'package', 'warnings', 'errors'])
         ->and($status['source'])->toBe('release')
         ->and($status['folders'])->toBe(['pages' => 'docs/pages', 'assets' => 'docs/assets'])
         ->and($status['lang'])->toBe('en')
@@ -130,8 +131,106 @@ it('exits with 1 when the configuration is invalid', function (array $files, str
 })->with([
     'config/app.yaml' => [['config/app.yaml' => "content:\n    pages: /x\n"], 'release', 'config/app.yaml, key `content.pages`'],
     'config/nera.php' => [[], 'live', 'config/nera.php, key `source`'],
-    'the live way, not built yet' => [[], 'branch', 'no active state'],
 ]);
 
-it('shows the distance of the content branch to main (source: branch)')->todo();
-it('exits with 1 when there is no active state (source: branch)')->todo();
+describe('source: branch', function () {
+    beforeEach(function () {
+        unlink($this->site().'/public/nera-assets');
+        $this->live();
+        $this->host = new FakeHost;
+        $this->host->commit([
+            'docs/pages/imprint.md' => "# Imprint\n",
+            'docs/pages/de/imprint.md' => "---\nlang: de\n---\n# Impressum\n",
+            'docs/pages/fr/imprint.md' => "---\nlang: fr\n---\n# Mentions\n",
+            'docs/pages/fr/terms.md' => "# In a language folder without its lang\n",
+        ]);
+    });
+
+    it('exits with 1 when there is no active state (source: branch)', function () {
+        $status = ($this->status)();
+
+        expect($status['exit'])->toBe(1)
+            ->and($status['errors'])->toHaveCount(1)
+            ->and($status['errors'][0])->toContain('no active state')->toContain('nera:sync')
+            ->and($status['commit'])->toBeNull()
+            ->and($status['switched_at'])->toBeNull()
+            // Until then the pages come from the release, and so does the count.
+            ->and($status['pages'])->toBe(['de' => 1, 'en' => 2]);
+    });
+
+    it('shows the active commit, when it was switched to and the pages of the fetched state', function () {
+        $this->travelTo('2026-12-28 12:00:00');
+        Artisan::call('nera:sync');
+
+        $status = ($this->status)();
+
+        expect($status['exit'])->toBe(0)
+            ->and($status['source'])->toBe('branch')
+            ->and($status['commit'])->toBe($this->host->head)
+            ->and($status['switched_at'])->toBe('2026-12-28T12:00:00+00:00')
+            ->and($status['pages'])->toBe(['de' => 1, 'en' => 2, 'fr' => 1])
+            ->and($status['warnings'])->toHaveCount(1)
+            ->and($status['warnings'][0])->toContain('docs/pages/fr/terms.md: lies in the folder of a language')
+            ->and($status['errors'])->toBe([]);
+
+        Artisan::call('nera:status');
+
+        expect(Artisan::output())->toContain('branch')->toContain($this->host->head)->toContain('2026-12-28T12:00:00+00:00');
+    });
+
+    it('shows the distance of the content branch to main (source: branch)', function (string $kind, int $ahead, string $text) {
+        config(['nera.host' => $kind]);
+        $host = $kind === 'github' ? $this->host : new FakeHost($kind);
+        $host->commit(['docs/pages/imprint.md' => "# Imprint\n"]);
+        $host->ahead = $ahead;
+        Artisan::call('nera:sync');
+
+        expect(($this->status)()['ahead'])->toBe($ahead);
+
+        Artisan::call('nera:status');
+
+        expect(Artisan::output())->toContain($text);
+    })->with([['github', 3, '3 commits'], ['github', 0, '0 commits'], ['gitlab', 1, '1 commit']]);
+
+    it('warns when the host does not say how far the content branch is ahead', function () {
+        Artisan::call('nera:sync');
+        config(['nera.token' => 'another-token']);
+
+        $status = ($this->status)();
+
+        expect($status['exit'])->toBe(0)
+            ->and($status['ahead'])->toBeNull()
+            ->and(implode("\n", $status['warnings']))->toContain('did not say by how many commits');
+    });
+
+    it('exits with 1 and names the key when one of host, repository and token is missing', function (string $key) {
+        Artisan::call('nera:sync');
+        config(["nera.{$key}" => null]);
+
+        $status = ($this->status)();
+
+        expect($status['exit'])->toBe(1)
+            ->and($status['errors'])->toHaveCount(1)
+            ->and($status['errors'][0])->toContain("config/nera.php, key `{$key}`")->toContain('the pages come from the release')
+            ->and($status['commit'])->toBeNull()
+            ->and($status['pages'])->toBe(['de' => 1, 'en' => 2]);
+    })->with(['host', 'repository', 'token']);
+
+    it('warns about a link public/nera-assets, which would hide the fetched files', function () {
+        Artisan::call('nera:sync');
+        symlink('../docs/assets', $this->site().'/public/nera-assets');
+
+        expect(implode("\n", ($this->status)()['warnings']))->toContain('public/nera-assets exists');
+    });
+
+    it('reads from the release in a test of the app and says nothing about a state', function () {
+        $this->app['env'] = 'testing';
+        $commit = (new Repository($this->site()))->commit([]);
+
+        $status = ($this->status)();
+
+        expect($status['exit'])->toBe(0)
+            ->and($status['commit'])->toBe($commit)
+            ->and($status['pages'])->toBe(['de' => 1, 'en' => 2]);
+    });
+});

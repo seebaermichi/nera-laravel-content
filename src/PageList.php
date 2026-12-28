@@ -32,20 +32,38 @@ final class PageList
             return new self([], []);
         }
 
-        $files = [];
-        $languages = [];
-        $pages = [];
-        $warnings = [];
+        $contents = [];
 
         foreach (Finder::create()->files()->in($root)->name('*.md')->ignoreUnreadableDirs()->sortByName() as $file) {
             $path = str_replace(DIRECTORY_SEPARATOR, '/', $file->getRelativePathname());
             $real = $file->getRealPath();
 
-            if (! Path::valid($path) || $real === false || ! str_starts_with($real, $root.DIRECTORY_SEPARATOR)) {
-                continue;
+            if (Path::valid($path) && $real !== false && str_starts_with($real, $root.DIRECTORY_SEPARATOR)) {
+                $contents[$path] = (string) file_get_contents($real);
             }
+        }
 
-            $page = Frontmatter::read((string) file_get_contents($real));
+        return self::of($contents, $folder, $default);
+    }
+
+    /**
+     * The pages among Markdown files that are given with their content,
+     * path below the content folder => content.
+     *
+     * @param  array<string, string>  $contents
+     * @param  string  $folder  the content folder, for the warnings
+     * @param  string  $default  the default language
+     */
+    public static function of(array $contents, string $folder, string $default): self
+    {
+        $files = [];
+        $languages = [];
+        $pages = [];
+        $warnings = [];
+
+        foreach ($contents as $path => $content) {
+            $path = (string) $path;
+            $page = Frontmatter::read($content);
             $lang = $page['meta']['lang'] ?? $default;
             $top = str_contains($path, '/') ? explode('/', $path)[0] : null;
             $files[] = [$path, $top, $lang];

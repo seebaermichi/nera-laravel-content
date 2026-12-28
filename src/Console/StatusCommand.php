@@ -7,13 +7,16 @@ use NeraStatic\LaravelContent\AppYaml;
 use NeraStatic\LaravelContent\Assets;
 use NeraStatic\LaravelContent\Exceptions\InvalidConfiguration;
 use NeraStatic\LaravelContent\Git;
+use NeraStatic\LaravelContent\Live\Host;
+use NeraStatic\LaravelContent\Live\Store;
+use NeraStatic\LaravelContent\Live\SyncFailed;
 use NeraStatic\LaravelContent\Markdown\Elements;
 use NeraStatic\LaravelContent\Nera;
 use NeraStatic\LaravelContent\PageList;
 use Symfony\Component\Console\Formatter\OutputFormatter;
 
 /**
- * @phpstan-type Status array{source: ?string, folders: ?array{pages: string, assets: string}, lang: ?string, pages: ?array<string, int>, html: array{allowed: list<string>, ignored: list<string>}, commit: ?string, package: string, warnings: list<string>, errors: list<string>}
+ * @phpstan-type Status array{source: ?string, folders: ?array{pages: string, assets: string}, lang: ?string, pages: ?array<string, int>, html: array{allowed: list<string>, ignored: list<string>}, commit: ?string, switched_at: ?string, ahead: ?int, package: string, warnings: list<string>, errors: list<string>}
  */
 final class StatusCommand extends Command
 {
@@ -52,6 +55,8 @@ final class StatusCommand extends Command
             'pages' => null,
             'html' => ['allowed' => Elements::listed($html), 'ignored' => Elements::ignored($html)],
             'commit' => null,
+            'switched_at' => null,
+            'ahead' => null,
             'package' => Nera::version(),
             'warnings' => [],
             'errors' => [],
@@ -63,8 +68,28 @@ final class StatusCommand extends Command
             $status['errors'][] = $e->getMessage();
         }
 
-        if ($status['source'] === 'branch') {
-            $status['errors'][] = 'There is no active state of the content branch: this version cannot fetch it yet. The pages come from the release.';
+        $active = null;
+
+        if ($status['source'] === 'branch' && $nera->live()) {
+            $missing = $nera->missing();
+
+            foreach ($missing as $key) {
+                $status['errors'][] = "config/nera.php, key `{$key}`: is not set, so the pages come from the release";
+            }
+
+            $active = $nera->active();
+
+            if ($active !== null) {
+                $status['commit'] = $active['commit'];
+                $status['switched_at'] = $active['switched_at'];
+                $status['ahead'] = $this->ahead();
+
+                if ($status['ahead'] === null) {
+                    $status['warnings'][] = 'the Git host did not say by how many commits the content branch is ahead of the default branch';
+                }
+            } elseif ($missing === []) {
+                $status['errors'][] = 'There is no active state of the content branch yet, so the pages come from the release: php artisan nera:sync fetches it.';
+            }
         } else {
             $status['commit'] = Git::at(base_path())?->commit('HEAD');
         }
@@ -77,14 +102,16 @@ final class StatusCommand extends Command
             return $status;
         }
 
-        $list = PageList::scan(base_path(), $appYaml->pages, $nera->lang());
+        $list = $active === null
+            ? PageList::scan(base_path(), $appYaml->pages, $nera->lang())
+            : PageList::of($this->fetched($nera, $active['commit']), $appYaml->pages, $nera->lang());
         $pages = array_count_values(array_column($list->pages, 'locale'));
         ksort($pages);
 
         $status['folders'] = ['pages' => $appYaml->pages, 'assets' => $appYaml->assets];
         $status['lang'] = $nera->lang();
         $status['pages'] = $pages;
-        $status['warnings'] = [...$this->warnings($appYaml, $status['source'], $nera->lang()), ...$list->warnings];
+        $status['warnings'] = [...$status['warnings'], ...$this->warnings($appYaml, $status['source'], $nera->lang(), $active !== null), ...$list->warnings];
 
         return $status;
     }
@@ -92,7 +119,7 @@ final class StatusCommand extends Command
     /**
      * @return list<string>
      */
-    private function warnings(AppYaml $appYaml, ?string $source, string $lang): array
+    private function warnings(AppYaml $appYaml, ?string $source, string $lang, bool $fetched): array
     {
         $warnings = [];
 
@@ -100,7 +127,8 @@ final class StatusCommand extends Command
             $warnings[] = AppYaml::FILE." does not name `lang`: the package takes `{$lang}` from app.fallback_locale, Nera Pro has to guess";
         }
 
-        foreach ([$appYaml->pages, $appYaml->assets] as $folder) {
+        // With a fetched state the folders of the release are not read.
+        foreach ($fetched ? [] : [$appYaml->pages, $appYaml->assets] as $folder) {
             if (! is_dir(base_path($folder))) {
                 $warnings[] = "the folder {$folder}/ is missing: php artisan nera:install creates it";
             }
@@ -110,11 +138,47 @@ final class StatusCommand extends Command
             $warnings[] = 'public/'.Assets::LINK." does not link to {$appYaml->assets}/, so images from there are not delivered: php artisan nera:install creates the link";
         }
 
+        if ($source === 'branch' && (is_link(public_path(Assets::LINK)) || file_exists(public_path(Assets::LINK)))) {
+            $warnings[] = 'public/'.Assets::LINK.' exists: the web server delivers the files of the release there, not the fetched ones. Remove it';
+        }
+
         if (array_filter((array) config('nera.guard.authors')) === []) {
             $warnings[] = 'guard.authors is empty: nera:guard knows a commit of Nera Pro only by the line in its message';
         }
 
         return $warnings;
+    }
+
+    /**
+     * By how many commits the content branch is ahead of the default branch.
+     */
+    private function ahead(): ?int
+    {
+        try {
+            return Host::make(config('nera.host'), config('nera.repository'), config('nera.token'))->ahead((string) config('nera.branch'));
+        } catch (SyncFailed) {
+            return null;
+        }
+    }
+
+    /**
+     * The Markdown files of a fetched state, path below the content folder
+     * => content.
+     *
+     * @return array<string, string>
+     */
+    private function fetched(Nera $nera, string $commit): array
+    {
+        $store = $nera->store();
+        $files = [];
+
+        foreach (array_keys($store->manifest($commit)['pages'] ?? []) as $path) {
+            $files[(string) $path] = (string) $store->read($commit, Store::PAGES, (string) $path);
+        }
+
+        ksort($files, SORT_STRING);
+
+        return $files;
     }
 
     /**
@@ -139,6 +203,11 @@ final class StatusCommand extends Command
             'Commit' => $status['commit'],
             'Package' => $status['package'],
         ];
+
+        if ($status['source'] === 'branch') {
+            $rows['Switched'] = $status['switched_at'];
+            $rows['Ahead of the default branch'] = $status['ahead'] === null ? null : ($status['ahead'] === 1 ? '1 commit' : "{$status['ahead']} commits");
+        }
 
         foreach ($rows as $label => $value) {
             $this->components->twoColumnDetail($label, OutputFormatter::escape($value ?: 'unknown'));

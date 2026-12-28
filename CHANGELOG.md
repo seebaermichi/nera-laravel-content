@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-28
+
+### Added
+
+-   The live way (`source: branch`): the app fetches the content branch from GitHub or GitLab and shows a change seconds after it was published, without a deploy. `POST /nera/webhook` takes the push of the host, `nera:sync` fetches on a schedule, and `GET /nera-assets/{path}` delivers the fetched images and documents. Whatever fails, the pages that were live stay live.
+-   The events `ContentUpdated` and `ContentSyncFailed`.
+-   A report to Nera Pro after every switch of the live way; `nera:report` names the fetched commit there.
+-   `nera:guard` checks a second rule with `source: branch`: a content file that changed on the main branch is as the content branch has or had it. New option `--remote`.
+-   `nera:status` shows the fetched commit, when it was switched to and how far the content branch is ahead; `--json` has the new keys `switched_at` and `ahead`.
+-   An aligned table cell carries a class beside its `style` attribute (`nera-align-left`, `nera-align-center`, `nera-align-right`), for apps whose content security policy blocks `style` attributes.
+
+### Fixed
+
+-   `nera:install` puts a `.gitkeep` into a folder that is empty. Git takes no empty folder along, so the link `public/nera-assets` led nowhere after a deploy.
+
 ## [1.0.0] - 2026-12-28
 
 ### Added

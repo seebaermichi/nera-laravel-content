@@ -1,8 +1,10 @@
 <?php
 
+use NeraStatic\LaravelContent\Facades\Nera;
 use NeraStatic\LaravelContent\Markdown\Elements;
 use NeraStatic\LaravelContent\Markdown\Renderer;
 use NeraStatic\LaravelContent\Tests\Support\Allowed;
+use NeraStatic\LaravelContent\Tests\Support\FakeHost;
 use NeraStatic\LaravelContent\Tests\Support\Html;
 
 /*
@@ -171,3 +173,28 @@ it('never runs Blade in a page', function (array $list) {
         ->and($html)->toContain("@include('secrets')")
         ->and($html)->not->toContain('<x-nera');
 })->with(['empty list' => [[]], 'a list' => [['a']]]);
+
+it('treats raw HTML in the live way exactly as in the release', function (array|false $html) {
+    $attacks = require __DIR__.'/../fixtures/attacks.php';
+    $markdown = (string) file_get_contents(__DIR__.'/../fixtures/markdown/raw-html.md')."\n\n".implode("\n\n", $attacks);
+    config(['nera.html' => $html, 'nera.cache' => false]);
+
+    // The same file twice: in the release, and on the content branch.
+    $this->site(['pages/raw.md' => $markdown, 'pages/release-only.md' => 'x']);
+    $release = Nera::page('raw')->html();
+
+    $this->live();
+    (new FakeHost)->commit(['pages/raw.md' => $markdown]);
+    $this->artisan('nera:sync')->assertExitCode(0);
+
+    // Read from the fetched state, not from the release again.
+    expect(Nera::has('release-only'))->toBeFalse()
+        ->and(Nera::page('raw')->html())->toBe($release)
+        ->and($release)->not->toContain('<script')
+        ->and(str_contains($release, '<span') || str_contains($release, '<div'))->toBe(is_array($html) && in_array('span', $html, true));
+})->with([
+    'an empty list' => [[]],
+    'false' => [false],
+    'one element' => [['a']],
+    'a long list, with names that cannot be allowed' => [['a', 'span', 'div', 'picture', 'source', 'details', 'summary', 'script', 'style', 'iframe', 'svg', 'form']],
+]);

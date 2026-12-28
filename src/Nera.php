@@ -7,9 +7,13 @@ use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Contracts\Foundation\Application;
 use NeraStatic\LaravelContent\Exceptions\InvalidConfiguration;
 use NeraStatic\LaravelContent\Exceptions\PageNotFound;
+use NeraStatic\LaravelContent\Live\Store;
+use NeraStatic\LaravelContent\Live\SyncFailed;
 use NeraStatic\LaravelContent\Markdown\Elements;
 use NeraStatic\LaravelContent\Markdown\Frontmatter;
 use NeraStatic\LaravelContent\Markdown\Renderer;
+use NeraStatic\LaravelContent\Markdown\Tables;
+use Throwable;
 
 /**
  * The object behind the `Nera` facade.
@@ -25,6 +29,11 @@ class Nera
 
     /** @var array<string, Renderer> */
     private array $renderers = [];
+
+    private ?Store $store = null;
+
+    /** @var array{0?: string, 1?: array<mixed>} the commit and its assets, read once */
+    private array $assets = [];
 
     public function __construct(private readonly Application $app) {}
 
@@ -45,16 +54,31 @@ class Nera
             throw PageNotFound::named($name, $locale);
         }
 
-        $path = $appYaml->pages.'/'.($locale === $this->lang() ? '' : $locale.'/').$name.'.md';
-        $root = realpath($this->app->basePath($appYaml->pages));
-        $file = realpath($this->app->basePath($path));
+        $relative = ($locale === $this->lang() ? '' : $locale.'/').$name.'.md';
+        $path = $appYaml->pages.'/'.$relative;
+        $active = $this->active();
 
-        if ($root === false || $file === false || ! is_file($file)
-            || ! str_starts_with($file, $root.DIRECTORY_SEPARATOR) || ! str_ends_with($file, '.md')) {
-            throw PageNotFound::named($name, $locale);
+        if ($active !== null) {
+            // The live way: the state that was fetched last, whole.
+            $commit = $active['commit'];
+            $content = $this->store()->read($commit, Store::PAGES, $relative) ?? throw PageNotFound::named($name, $locale);
+            $stamp = $commit;
+            $images = new Images(fn (string $asset): ?array => $this->size($commit, $asset));
+        } else {
+            $root = realpath($this->app->basePath($appYaml->pages));
+            $file = realpath($this->app->basePath($path));
+
+            if ($root === false || $file === false || ! is_file($file)
+                || ! str_starts_with($file, $root.DIRECTORY_SEPARATOR) || ! str_ends_with($file, '.md')) {
+                throw PageNotFound::named($name, $locale);
+            }
+
+            $content = (string) file_get_contents($file);
+            $stamp = (int) filemtime($file);
+            $images = Images::local($this->app->basePath($appYaml->assets));
         }
 
-        $page = Frontmatter::read((string) file_get_contents($file));
+        $page = Frontmatter::read($content);
 
         if ($page['error'] !== null) {
             $this->app->make('log')->warning("Nera: the frontmatter of {$path} could not be read.", ['error' => $page['error']]);
@@ -68,14 +92,11 @@ class Nera
             throw PageNotFound::named($name, $locale);
         }
 
-        $html = $this->app->make('config')->get('nera.html', []);
-        $listed = Elements::listed(is_array($html) ? $html : false);
-        $key = [$path, filemtime($file), filesize($file), $listed, self::version()];
+        $listed = $this->listed();
+        $key = $this->key($path, $stamp, strlen($content), $listed);
 
         // The images come after the cache: its key knows the page file only,
         // and an image can be added or replaced without the page changing.
-        $images = new Images($this->app->basePath($appYaml->assets));
-
         return new Page($name, $locale, $path, $page['meta'], fn (): string => $images->apply($this->render($page['body'], $listed, $key)));
     }
 
@@ -135,6 +156,92 @@ class Nera
     }
 
     /**
+     * Whether the package fetches the content branch: `source: branch`,
+     * outside of tests. In a test it reads from the repository and fetches
+     * nothing.
+     *
+     * @internal
+     */
+    public function live(): bool
+    {
+        return $this->source() === 'branch' && ! $this->app->runningUnitTests();
+    }
+
+    /**
+     * The keys of `config/nera.php` the live way needs and does not find.
+     *
+     * @internal
+     *
+     * @return list<string>
+     */
+    public function missing(): array
+    {
+        $config = $this->app->make('config');
+
+        return array_values(array_filter(
+            ['host', 'repository', 'token'],
+            fn (string $key): bool => ! is_string($config->get("nera.{$key}")) || trim($config->get("nera.{$key}")) === '',
+        ));
+    }
+
+    /**
+     * The disk with the fetched states.
+     *
+     * @internal
+     *
+     * @throws SyncFailed with `storage` when there is no such disk
+     */
+    public function store(): Store
+    {
+        if ($this->store !== null) {
+            return $this->store;
+        }
+
+        try {
+            return $this->store = new Store($this->app->make('filesystem')->disk($this->app->make('config')->get('nera.disk')));
+        } catch (Throwable $e) {
+            throw new SyncFailed('storage', 'config/nera.php, key `disk`: '.$e->getMessage());
+        }
+    }
+
+    /**
+     * The fetched state the pages come from, or null: then they come from
+     * the release.
+     *
+     * @internal
+     *
+     * @return ?array{commit: string, previous: ?string, switched_at: ?string}
+     */
+    public function active(): ?array
+    {
+        if (! $this->live() || $this->missing() !== []) {
+            return null;
+        }
+
+        try {
+            return $this->store()->active();
+        } catch (SyncFailed) {
+            return null;
+        }
+    }
+
+    /**
+     * Forgets the rendered pages of a state.
+     *
+     * @internal
+     *
+     * @param  array<string, array{sha: string, size: int}>  $pages  path below the content folder => what the state holds
+     */
+    public function forget(string $commit, array $pages): void
+    {
+        $cache = $this->cache();
+
+        foreach ($cache === null ? [] : $pages as $relative => $page) {
+            $cache->forget($this->key($this->appYaml()->pages.'/'.$relative, $commit, $page['size'], $this->listed()));
+        }
+    }
+
+    /**
      * The version of the package, for cache keys and reports.
      *
      * @internal
@@ -147,17 +254,56 @@ class Nera
     }
 
     /**
-     * @param  list<string>  $listed
-     * @param  array<mixed>  $key
+     * @return list<string>
      */
-    private function render(string $markdown, array $listed, array $key): string
+    private function listed(): array
     {
-        $render = fn (): string => ($this->renderers[implode(',', $listed)] ??= new Renderer($listed))->render($markdown);
+        $html = $this->app->make('config')->get('nera.html', []);
+
+        return Elements::listed(is_array($html) ? $html : false);
+    }
+
+    /**
+     * The key of a rendered page: the file, when it changed (in the live
+     * way: the commit), its size, the html list and the version.
+     *
+     * @param  list<string>  $listed
+     */
+    private function key(string $path, int|string $stamp, int $size, array $listed): string
+    {
+        return 'nera:page:'.hash('sha256', (string) json_encode([$path, $stamp, $size, $listed, self::version()]));
+    }
+
+    /**
+     * Width and height of an asset of a fetched state, as the sync measured
+     * them.
+     *
+     * @return ?array{0?: int, 1?: int}
+     */
+    private function size(string $commit, string $asset): ?array
+    {
+        if (($this->assets[0] ?? null) !== $commit) {
+            $this->assets = [$commit, $this->store()->manifest($commit)['assets'] ?? []];
+        }
+
+        $entry = $this->assets[1][$asset] ?? null;
+
+        return match (true) {
+            ! is_array($entry) => null,
+            is_int($entry['width'] ?? null) && is_int($entry['height'] ?? null) => [$entry['width'], $entry['height']],
+            default => [],
+        };
+    }
+
+    /**
+     * @param  list<string>  $listed
+     */
+    private function render(string $markdown, array $listed, string $key): string
+    {
+        $render = fn (): string => Tables::apply(($this->renderers[implode(',', $listed)] ??= new Renderer($listed))->render($markdown));
         $cache = $this->cache();
 
-        return $cache === null
-            ? $render()
-            : $cache->remember('nera:page:'.hash('sha256', (string) json_encode($key)), self::CACHE_SECONDS, $render);
+        return $cache === null ? $render() : $cache->remember($key, self::CACHE_SECONDS, $render);
     }
 
     private function cache(): ?Repository

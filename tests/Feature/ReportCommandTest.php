@@ -3,11 +3,15 @@
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Storage;
+use NeraStatic\LaravelContent\Jobs\ReportCommit;
 use NeraStatic\LaravelContent\Nera;
+use NeraStatic\LaravelContent\Tests\Support\FakeHost;
 use NeraStatic\LaravelContent\Tests\Support\Repository;
 
 /*
- * php artisan nera:report: the message to Nera Pro. Reporting after a switch is open until session 8.
+ * php artisan nera:report: the message to Nera Pro, from a deploy and after every switch of the live way.
  */
 
 const REPORT_URL = 'https://nera.test/content-reports/abc';
@@ -114,9 +118,9 @@ it('exits with 1 when it knows no commit', function () {
 
     $this->artisan('nera:report', ['commit' => 'unknown'])->assertExitCode(1);
 
-    // The live way has no active commit yet, and the release is not it.
-    config(['nera.source' => 'branch']);
-    $this->artisan('nera:report')->assertExitCode(1);
+    // The live way without a fetched state: the release is not what it would report.
+    $this->live();
+    $this->artisan('nera:report')->expectsOutputToContain('No commit is known')->assertExitCode(1);
 
     config(['nera.source' => 'release']);
     $this->app->setBasePath(dirname($this->site()));
@@ -125,4 +129,90 @@ it('exits with 1 when it knows no commit', function () {
     Http::assertNothingSent();
 });
 
-it('reports after every switch (source: branch)')->todo();
+describe('source: branch', function () {
+    beforeEach(function () {
+        $this->live();
+        $this->host = new FakeHost;
+        $this->fetched = $this->host->commit(['pages/imprint.md' => "# Imprint\n"]);
+        $this->reports = fn (): array => Http::recorded(fn (Request $request): bool => $request->url() === REPORT_URL)
+            ->map(fn (array $pair): array => json_decode($pair[0]->body(), true))->values()->all();
+    });
+
+    it('reports after every switch (source: branch)', function () {
+        Http::fake([REPORT_URL => Http::response(status: 204)]);
+        $this->travelTo('2026-12-28 12:00:00');
+
+        $this->artisan('nera:sync')->assertExitCode(0);
+
+        expect(($this->reports)())->toBe([[
+            'commit' => $this->fetched,
+            'source' => 'branch',
+            'branch' => 'content',
+            'content_tree' => null,
+            'package' => Nera::version(),
+        ]]);
+
+        Http::assertSent(fn (Request $request): bool => $request->url() !== REPORT_URL
+            || ($request->header('X-Nera-Timestamp') === [(string) now()->getTimestamp()]
+                && $request->header('X-Nera-Signature') === ['sha256='.hash_hmac('sha256', now()->getTimestamp().'.'.$request->body(), 'the-secret')]
+                // The token of the Git host goes to the Git host only.
+                && ! $request->hasHeader('Authorization') && ! $request->hasHeader('PRIVATE-TOKEN')));
+
+        // Nothing switched, nothing reported.
+        $this->artisan('nera:sync')->assertExitCode(0);
+        expect(($this->reports)())->toHaveCount(1);
+
+        $second = $this->host->commit(['pages/imprint.md' => "# Changed\n"]);
+        $this->artisan('nera:sync')->assertExitCode(0);
+
+        expect(array_column(($this->reports)(), 'commit'))->toBe([$this->fetched, $second]);
+    });
+
+    it('reports nothing after a sync that failed', function () {
+        Http::fake([REPORT_URL => Http::response(status: 204)]);
+        $this->host->broken = [FakeHost::blob("# Imprint\n")];
+
+        $this->artisan('nera:sync')->assertExitCode(1);
+
+        expect(($this->reports)())->toBe([]);
+    });
+
+    it('switches even when Nera Pro does not take the report', function (Closure $answer) {
+        Http::fake([REPORT_URL => $answer()]);
+
+        $this->artisan('nera:sync')->assertExitCode(0);
+
+        expect(json_decode(Storage::disk('nera')->get('nera/active.json'), true)['commit'])->toBe($this->fetched)
+            ->and(($this->reports)())->toHaveCount(1);
+    })->with(['an error' => [fn () => Http::response(status: 500)], 'no connection' => [fn () => Http::failedConnection()]]);
+
+    it('tries a report three times on a queue', function () {
+        expect((new ReportCommit($this->fetched))->tries)->toBe(3);
+
+        Queue::fake();
+        Http::fake([REPORT_URL => Http::response(status: 204)]);
+        $this->artisan('nera:sync')->assertExitCode(0);
+
+        Queue::assertPushed(fn (ReportCommit $job): bool => $job->commit === $this->fetched);
+    });
+
+    it('reports nothing after a switch without report.url', function () {
+        config(['nera.report.url' => null]);
+        Queue::fake();
+
+        $this->artisan('nera:sync')->assertExitCode(0);
+
+        Queue::assertNothingPushed();
+    });
+
+    it('reports the fetched commit with nera:report, not the one of the release', function () {
+        Http::fake([REPORT_URL => Http::response(status: 204)]);
+        $this->artisan('nera:sync')->assertExitCode(0);
+
+        $this->artisan('nera:report')->assertExitCode(0);
+
+        expect(($this->reports)())->toHaveCount(2)
+            ->and(($this->reports)()[1])->toBe(['commit' => $this->fetched, 'source' => 'branch', 'branch' => 'content', 'content_tree' => null, 'package' => Nera::version()])
+            ->and($this->fetched)->not->toBe($this->commit);
+    });
+});

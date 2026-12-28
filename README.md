@@ -15,6 +15,7 @@ The imprint, the privacy policy or an "About us" page is content, not code. With
 -   [One route for all pages](#one-route-for-all-pages)
 -   [Images and documents](#images-and-documents)
 -   [Raw HTML](#raw-html)
+-   [The live way: content without a deploy](#the-live-way-content-without-a-deploy)
 -   [Checking a deploy: `nera:guard`](#checking-a-deploy-neraguard)
 -   [Telling Nera Pro what is live: `nera:report`](#telling-nera-pro-what-is-live-nerareport)
 -   [Commands](#commands)
@@ -41,7 +42,7 @@ php artisan nera:install
 -   publishes `config/nera.php`,
 -   links `public/nera-assets` to the asset folder.
 
-Commit all of it, **the link included**: its target is relative, so every deploy has it without another step. A second run changes nothing. `--no-interaction` takes the defaults.
+Commit all of it, **the link included**: its target is relative, so every deploy has it without another step. A folder that is still empty gets a `.gitkeep`, because Git takes no empty folder along and the link would lead nowhere on the server. A second run changes nothing. `--no-interaction` takes the defaults.
 
 ```yaml
 # config/app.yaml
@@ -193,6 +194,16 @@ A link is never rewritten. To link to a document in the asset folder, write its 
 
 Allowed file types are `jpg`, `jpeg`, `png`, `gif`, `webp`, `avif` and `pdf`. SVG is not: it can hold a script that would run on the domain of your app. The package leaves an image of another type alone, but **the web server delivers whatever lies in the linked folder**. `nera:guard` checks what Nera Pro puts there; what you commit yourself is up to you.
 
+### Tables under a strict content security policy
+
+A column that is aligned in Markdown (`|---:|`) gets `style="text-align:right"`, as in Nera, and the class `nera-align-right` beside it. If the policy of your app blocks `style` attributes (`style-src` without `'unsafe-inline'`), add the three rules to your CSS:
+
+```css
+.nera-align-left { text-align: left; }
+.nera-align-center { text-align: center; }
+.nera-align-right { text-align: right; }
+```
+
 ## Raw HTML
 
 HTML in a Markdown file is removed by default. A `<script>` in a page would run on the domain of your app, in the name of whoever is logged in. Name the elements you want to keep in `config/nera.php`:
@@ -203,6 +214,101 @@ HTML in a Markdown file is removed by default. A `<script>` in a page would run 
 
 An allowed element keeps a fixed set of safe attributes; `on…` attributes, `style`, `id` and `javascript:` addresses never stay. `script`, `style`, `iframe`, `object`, `embed`, `svg` and `form` cannot be allowed. `nera:status` names every entry of the list that is ignored.
 
+## The live way: content without a deploy
+
+In the simple way a changed text is live after the next deploy. In the live way Nera Pro writes to a content branch, and the app fetches that branch itself: a change is live seconds after it was published, and no deploy runs.
+
+```dotenv
+NERA_SOURCE=branch
+NERA_HOST=github                 # or gitlab, or https://gitlab.example.com
+NERA_REPOSITORY=acme/app         # at GitLab the path with its namespace
+NERA_BRANCH=content
+NERA_TOKEN=                      # may read the repository, nothing else
+NERA_WEBHOOK_SECRET=             # a long random text
+NERA_DISK=local
+```
+
+**1. Create the branch** `content` at your Git host and choose it for the project in Nera Pro. Protect your main branch, so the token of Nera Pro reaches the content branch only.
+
+**2. Give the app a token that reads.** GitHub: a fine-grained token for this one repository with "Contents: read-only". GitLab: a project access token with the scope `read_api` and the role Reporter. The package never writes.
+
+**3. Add the webhook** at the host: the address `https://your-app.example/nera/webhook`, the content type `application/json`, the secret from `NERA_WEBHOOK_SECRET`, for push events. The route takes no session and no CSRF token and allows 60 requests a minute.
+
+**4. Remove the link** `public/nera-assets` if the app had the simple way before, and commit that. In the live way the package delivers the asset folder itself; a link would hide what was fetched.
+
+**5. Fetch for the first time,** and let the scheduler repeat it in case a webhook gets lost:
+
+```bash
+php artisan nera:sync
+```
+
+```php
+// routes/console.php
+Schedule::command('nera:sync')->everyTenMinutes();
+```
+
+**6. Run a queue worker.** The webhook answers at once and leaves the fetching to a job on the default queue. With the queue driver `sync` it runs in the request of the webhook.
+
+What happens on a push to the content branch that touches the content folder or the asset folder:
+
+1. The package fetches the Markdown files of the content folder and the allowed file types of the asset folder as they are in that commit, and checks each file against the hash Git names for it. Nothing else of the repository is fetched; links and files of other types are skipped.
+2. It stores them on the disk under `nera/<commit>/`. Only when everything is there does it switch: from then on every request reads the new state, and the rendered pages of the old one are forgotten.
+3. It fires `ContentUpdated`, and tells Nera Pro if `report.url` is set.
+
+**Whatever fails, the pages that were live stay live,** and `ContentSyncFailed` says why. As long as nothing was ever fetched, the pages come from the release, so the content branch should start from your main branch. The three newest states stay on the disk, older ones are removed.
+
+An app on several servers names a disk they share (`NERA_DISK=s3`). The package reads a small file from it for every page it shows.
+
+### Events
+
+```php
+use NeraStatic\LaravelContent\Events\ContentSyncFailed;
+use NeraStatic\LaravelContent\Events\ContentUpdated;
+
+Event::listen(function (ContentUpdated $event) {
+    $event->commit;           // live now
+    $event->previousCommit;   // null the first time
+    $event->pages;            // [['name' => 'imprint', 'locale' => 'de', 'change' => 'modified'], …]
+    $event->assets;           // [['path' => 'img/garden.jpg', 'change' => 'added'], …]
+});
+
+Event::listen(function (ContentSyncFailed $event) {
+    $event->reason;           // see below
+    $event->message;          // for your log, never for visitors
+    $event->commit;           // what was to be fetched, when it is known
+    $event->activeCommit;     // what stays live
+});
+```
+
+`change` is `added`, `modified` or `removed`. The reasons:
+
+| Reason | What happened |
+|---|---|
+| `configuration` | A key of `config/nera.php` is missing or wrong, or `config/app.yaml` is not valid. |
+| `unauthorized` | The Git host refused the token. |
+| `not_found` | The host does not know the repository, the branch or the commit. |
+| `host` | The host could not be reached, answered with an error, or sent a file that is not the one the commit names. |
+| `content` | More than 2,000 files, a file over 20 MiB, more than 250 MiB in all, or a path that leaves its folder. |
+| `storage` | The disk did not take a file, or another sync was still running. |
+| `unauthorized_delivery` | A delivery to the webhook did not carry the secret. Anybody who knows the address can cause this one, so do not page somebody for it. |
+
+### Content changes on the content branch only
+
+In the live way the release is no longer what visitors see, so a text that somebody changes directly on the main branch never shows, or is overwritten with the next merge. `nera:guard` stops a deploy that brings such a change: a file of the two folders that differs between `<from>` and `<to>` must be as the content branch has it now or had it before. It compares with `origin/<branch>`, so fetch that first:
+
+```bash
+git fetch origin content:refs/remotes/origin/content
+git fetch origin main
+php artisan nera:guard HEAD FETCH_HEAD || exit 1
+git merge --ff-only FETCH_HEAD
+```
+
+`--remote=<name>` names another remote. Merging the content branch into the main branch from time to time keeps both together; with or without its history, both pass.
+
+### In tests
+
+In a test (`APP_ENV=testing`) the package reads from the repository and fetches nothing, whatever `source` says.
+
 ## Checking a deploy: `nera:guard`
 
 The token of Nera Pro can write to the whole repository; no Git host limits a token to a folder. `nera:guard` stops a deploy when a commit of Nera Pro changed anything but Markdown in the content folder and allowed file types in the asset folder.
@@ -211,7 +317,7 @@ The token of Nera Pro can write to the whole repository; no Git host limits a to
 php artisan nera:guard <from> [<to>]
 ```
 
-It checks every commit after `<from>` up to `<to>` (by default `HEAD`) and ends with 0 when all is well, with 1 when a commit broke the rule, and with 2 when it could not check. **Stop the deploy at 1 and at 2.**
+It checks every commit after `<from>` up to `<to>` (by default `HEAD`) and ends with 0 when all is well, with 1 when a commit broke the rule, and with 2 when it could not check. With `source: branch` it checks a [second rule](#content-changes-on-the-content-branch-only) too. **Stop the deploy at 1 and at 2.**
 
 **On a server that pulls**, check before the new code is there. `HEAD` is what is live:
 
@@ -262,6 +368,8 @@ NERA_REPORT_SECRET=
 php artisan nera:report || true
 ```
 
+In the live way the package reports by itself after every switch, up to three times if Nera Pro does not answer; `nera:report` then names the fetched commit.
+
 Without an address the command does nothing and says so. It takes the commit from Git; a deploy without a Git repository on the server names it: `php artisan nera:report <commit>`. With `|| true`, a report that fails does not stop the deploy.
 
 ## Commands
@@ -269,8 +377,9 @@ Without an address the command does nothing and says so. It takes the commit fro
 | Command | What it does |
 |---|---|
 | `nera:install` | Creates the folders, the configuration and the link. `--force` overwrites `config/nera.php`. |
-| `nera:status` | Shows the folders, the pages per language, the commit and what is wrong. Ends with 1 when the configuration is not valid. `--json` for scripts. |
-| `nera:guard <from> [<to>]` | Checks the commits of Nera Pro before a deploy. |
+| `nera:status` | Shows the folders, the pages per language, the commit and what is wrong; in the live way also when it was switched to and how far the content branch is ahead of the default branch. Ends with 1 when the configuration is not valid or the live way has nothing fetched yet. `--json` for scripts. |
+| `nera:sync [--commit=<hash>]` | Fetches the content branch and switches to it (live way). Ends with 1 when it fails; what was live stays live. |
+| `nera:guard <from> [<to>] [--remote=origin]` | Checks the commits of Nera Pro before a deploy, and in the live way that content changed on the content branch only. |
 | `nera:report [<commit>]` | Tells Nera Pro which commit is live. |
 
 ## Configuration
@@ -281,7 +390,13 @@ Without an address the command does nothing and says so. It takes the commit fro
 
 | Key | Default | Meaning |
 |---|---|---|
-| `source` | `release` | Read the files of the deploy. `branch`, reading a content branch live, is not available yet; `host`, `repository`, `branch`, `token`, `webhook_secret` and `disk` belong to it. |
+| `source` | `release` | `release`: read the files of the deploy. `branch`: fetch the content branch, see [the live way](#the-live-way-content-without-a-deploy). |
+| `host` | `null` | `github`, `gitlab` or the address of a GitLab of your own |
+| `repository` | `null` | `owner/name`, at GitLab the path with its namespace |
+| `branch` | `content` | The content branch |
+| `token` | `null` | A token that may read the repository. Without `host`, `repository` and `token` the package reads from the release. |
+| `webhook_secret` | `null` | The secret of the webhook. Without it every delivery is refused. |
+| `disk` | `local` | The Laravel disk for what was fetched |
 | `cache` | `null` | The cache store for rendered text, `null` for the default store. `false` turns the cache off. |
 | `html` | `[]` | [Raw HTML](#raw-html) elements to keep |
 | `guard.authors` | `[]` | Addresses Nera Pro commits with |
@@ -290,7 +405,8 @@ Without an address the command does nothing and says so. It takes the commit fro
 ## Limits
 
 -   **No data and no components in the text.** Markdown is rendered without placeholders. What comes from your app belongs in the layout around the page.
--   **A rollback of the app brings back the old texts,** because the content travels with the deploy.
+-   **A rollback of the app brings back the old texts,** because the content travels with the deploy. Not in the live way: there the texts stay what the content branch says.
+-   **The live way reads GitHub and GitLab,** gitlab.com or a GitLab of your own. Two pushes shortly after each other are fetched in the order their jobs run; the scheduled `nera:sync` puts the head of the branch in place again.
 -   **Internal links** are paths, as the editor writes them. When an address of your app changes, change the texts too.
 -   **Images have one size.** Every image stays in the Git history.
 -   **The app must lie at the root of its repository.**

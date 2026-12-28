@@ -2,6 +2,8 @@
 
 namespace NeraStatic\LaravelContent;
 
+use Closure;
+
 /**
  * The step after the renderer: an image from the asset folder gets the
  * address the web server knows, its size and `loading="lazy"`. Every other
@@ -11,10 +13,54 @@ namespace NeraStatic\LaravelContent;
  */
 final class Images
 {
-    public function __construct(
-        /** The asset folder, as an absolute path. */
-        private readonly string $folder,
-    ) {}
+    /**
+     * @param  Closure(string): ?array{0?: int, 1?: int}  $lookup  a path below the asset folder in; out: null when no
+     *                                                             file of an allowed type lies there, else its width and height, or nothing when they are not known
+     */
+    public function __construct(private readonly Closure $lookup) {}
+
+    /**
+     * The images of an asset folder in the release.
+     *
+     * @param  string  $folder  the asset folder, as an absolute path
+     */
+    public static function local(string $folder): self
+    {
+        return new self(function (string $path) use ($folder): ?array {
+            $file = self::file($folder, $path);
+
+            return $file === null ? null : (self::measure($file) ?? []);
+        });
+    }
+
+    /**
+     * The file of a path below a folder, or null: missing, behind a link
+     * that leaves the folder, or of a type that is not allowed.
+     */
+    public static function file(string $folder, string $path): ?string
+    {
+        $root = realpath($folder);
+        $file = realpath($folder.'/'.$path);
+
+        return Path::valid($path) && $root !== false && $file !== false && is_file($file)
+            && str_starts_with($file, $root.DIRECTORY_SEPARATOR) && Assets::allowed($path) && Assets::allowed($file) ? $file : null;
+    }
+
+    /**
+     * Width and height of an image file as browsers show it, or null.
+     *
+     * @return ?array{int, int}
+     */
+    public static function measure(string $file): ?array
+    {
+        $size = @getimagesize($file);
+
+        if ($size === false || $size[0] < 1 || $size[1] < 1) {
+            return null;
+        }
+
+        return self::turned($file, $size[2]) ? [$size[1], $size[0]] : [$size[0], $size[1]];
+    }
 
     /**
      * HTML from the renderer in: every `<`, `>` and `"` of a text or a value
@@ -25,14 +71,14 @@ final class Images
         return (string) preg_replace_callback('/<img((?:\s+[a-z]+="[^"]*")*)(\s*\/?>)/', function (array $tag): string {
             preg_match_all('/\s+([a-z]+)="([^"]*)"/', $tag[1], $found);
             $attributes = array_combine($found[1], $found[2]);
-            $file = $this->file(html_entity_decode($attributes['src'] ?? '', ENT_QUOTES | ENT_HTML5));
+            $size = $this->find(html_entity_decode($attributes['src'] ?? '', ENT_QUOTES | ENT_HTML5));
 
-            if ($file === null) {
+            if ($size === null) {
                 return $tag[0];
             }
 
             $attributes['src'] = '/'.Assets::LINK.$attributes['src'];
-            $attributes += $this->size($file, $attributes);
+            $attributes += $this->size($size, $attributes);
             $attributes += ['loading' => 'lazy'];
 
             $html = '<img';
@@ -46,9 +92,12 @@ final class Images
     }
 
     /**
-     * The file an address means, or null when it is none of the asset folder.
+     * The size of the file an address means, or null when it is none of the
+     * asset folder.
+     *
+     * @return ?array{0?: int, 1?: int}
      */
-    private function file(string $src): ?string
+    private function find(string $src): ?array
     {
         $path = rawurldecode((string) preg_replace('/[?#].*$/s', '', $src));
 
@@ -56,29 +105,24 @@ final class Images
             return null;
         }
 
-        $root = realpath($this->folder);
-        $file = realpath($this->folder.$path);
-
-        return $root !== false && $file !== false && is_file($file)
-            && str_starts_with($file, $root.DIRECTORY_SEPARATOR) && Assets::allowed($file) ? $file : null;
+        return ($this->lookup)(substr($path, 1));
     }
 
     /**
      * What is missing of `width` and `height`. With one of the two there, the
      * other one follows from the proportions of the file.
      *
+     * @param  array{0?: int, 1?: int}  $size
      * @param  array<string, string>  $attributes
      * @return array<string, string>
      */
-    private function size(string $file, array $attributes): array
+    private function size(array $size, array $attributes): array
     {
-        $size = @getimagesize($file);
-
-        if ($size === false || $size[0] < 1 || $size[1] < 1) {
+        if (! isset($size[0], $size[1]) || $size[0] < 1 || $size[1] < 1) {
             return [];
         }
 
-        [$width, $height] = $this->turned($file, $size[2]) ? [$size[1], $size[0]] : [$size[0], $size[1]];
+        [$width, $height] = $size;
         $givenWidth = $attributes['width'] ?? null;
         $givenHeight = $attributes['height'] ?? null;
 
@@ -100,7 +144,7 @@ final class Images
     /**
      * Whether browsers show the file on its side, as its EXIF data says.
      */
-    private function turned(string $file, int $type): bool
+    private static function turned(string $file, int $type): bool
     {
         if ($type !== IMAGETYPE_JPEG || ! function_exists('exif_read_data')) {
             return false;

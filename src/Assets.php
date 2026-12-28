@@ -11,6 +11,17 @@ final class Assets
     /** The allowed file types, by their last extension. Nera Pro has the same list. */
     public const EXTENSIONS = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'pdf'];
 
+    /** What each allowed type is delivered as. */
+    public const TYPES = [
+        'jpg' => 'image/jpeg',
+        'jpeg' => 'image/jpeg',
+        'png' => 'image/png',
+        'gif' => 'image/gif',
+        'webp' => 'image/webp',
+        'avif' => 'image/avif',
+        'pdf' => 'application/pdf',
+    ];
+
     /** The name of the link in `public/`, and the first segment of every address. */
     public const LINK = 'nera-assets';
 

@@ -1,10 +1,11 @@
 <?php
 
+use Illuminate\Filesystem\Filesystem;
 use Illuminate\Support\Facades\Artisan;
 use NeraStatic\LaravelContent\Tests\Support\Repository;
 
 /*
- * php artisan nera:guard. Rule 2 is open until session 8.
+ * php artisan nera:guard.
  */
 
 beforeEach(function () {
@@ -212,12 +213,150 @@ it('exits with 2 when the history is cut off inside the range', function () {
     expect($exit)->toBe(2)->and($output)->toContain('--unshallow');
 });
 
-it('exits with 2 with source: branch, as long as rule 2 is missing', function () {
-    config(['nera.source' => 'branch']);
+describe('rule 2 (source: branch)', function () {
+    beforeEach(function () {
+        config(['nera.source' => 'branch']);
 
-    expect(($this->guard)()[0])->toBe(2);
+        // The remote: its content branch starts where main stands.
+        $this->origin = $this->site().'-origin';
+        $this->repository->git('clone', '--quiet', '--bare', $this->site(), $this->origin);
+        $this->repository->git('remote', 'add', 'origin', $this->origin);
+
+        // A commit on the content branch of the remote, as Nera Pro makes it,
+        // known here after a fetch. The work stays on main.
+        $this->content = function (array $files): string {
+            $this->repository->git('checkout', '--quiet', '-B', 'content', $this->pushed ? 'origin/content' : 'main');
+            $this->pushed = true;
+            $commit = $this->repository->commit($files, Repository::NERA_PRO);
+            $this->repository->git('push', '--quiet', 'origin', 'content');
+            $this->repository->git('checkout', '--quiet', 'main');
+            $this->repository->git('fetch', '--quiet', 'origin');
+
+            return $commit;
+        };
+        $this->pushed = false;
+        $this->merge = fn () => $this->repository->git('merge', '--quiet', '--no-ff', '--message=Merge the content', 'origin/content');
+        ($this->content)(['pages/terms.md' => "# Terms\n"]);
+    });
+
+    afterEach(function () {
+        (new Filesystem)->deleteDirectory($this->origin);
+    });
+
+    it('passes on main when every changed content file equals the content branch (source: branch)', function () {
+        ($this->merge)();
+        $from = $this->repository->git('rev-parse', 'HEAD');
+        ($this->content)(['pages/imprint.md' => "# Changed\n", 'assets/a.png' => 'x', 'pages/terms.md' => null]);
+        ($this->merge)();
+        $this->repository->commit(['routes/web.php' => 'code may change on main']);
+
+        [$exit, $output] = ($this->guard)($from);
+
+        expect($exit)->toBe(0)->and($output)->toContain('3 changed content files checked');
+    });
+
+    it('passes when the content was merged without its history', function () {
+        ($this->content)(['pages/imprint.md' => "# Changed\n"]);
+        $this->repository->git('merge', '--quiet', '--squash', 'origin/content');
+        $this->repository->commit([], 'Content of this week');
+
+        expect(($this->guard)()[0])->toBe(0);
+    });
+
+    it('passes when the content branch moved on after it was merged', function () {
+        ($this->content)(['pages/imprint.md' => "# Merged\n", 'pages/new.md' => "# New\n"]);
+        ($this->merge)();
+        ($this->content)(['pages/imprint.md' => "# Published a minute later\n", 'pages/new.md' => null]);
+
+        [$exit, $output] = ($this->guard)();
+
+        expect($exit)->toBe(0)->and($output)->toContain('3 changed content files checked');
+    });
+
+    it('fails on main when a changed content file differs from the content branch (source: branch)', function (array $files) {
+        ($this->content)(['pages/imprint.md' => "# Changed\n", 'assets/a.png' => 'x']);
+        ($this->merge)();
+        $from = $this->repository->git('rev-parse', 'HEAD');
+        $commit = $this->repository->commit($files, 'A quick fix on main');
+
+        [$exit, $output] = ($this->guard)($from);
+
+        expect($exit)->toBe(1);
+
+        foreach (array_keys($files) as $path) {
+            expect($output)->toContain('rule 2  '.substr($commit, 0, 10).'  '.$path);
+        }
+    })->with([
+        'a page changed' => [['pages/imprint.md' => "# Changed on main\n"]],
+        'a page added' => [['pages/de/only-on-main.md' => "# New\n"]],
+        'a page removed' => [['pages/terms.md' => null]],
+        'an asset replaced' => [['assets/a.png' => 'y']],
+        'two at once' => [['pages/imprint.md' => "# Changed on main\n", 'assets/b.png' => 'x']],
+    ]);
+
+    it('fails for a content file that was changed on main and never merged', function () {
+        $commit = $this->repository->commit(['pages/imprint.md' => "# Changed on main\n"]);
+
+        [$exit, $output] = ($this->guard)();
+
+        expect($exit)->toBe(1)->and($output)->toContain('rule 2  '.substr($commit, 0, 10).'  pages/imprint.md')->not->toContain('pages/terms.md');
+    });
+
+    it('looks only at the two folders', function () {
+        $this->repository->commit(['routes/web.php' => 'x', 'pages.md' => 'x', 'config/app.yaml' => "lang: en\ncontent:\n    pages: pages\n    assets: assets\n# a note\n"]);
+
+        [$exit, $output] = ($this->guard)();
+
+        expect($exit)->toBe(0)->and($output)->toContain('0 changed content files checked');
+    });
+
+    it('takes a path with the signs of a pattern literally', function () {
+        ($this->content)(['pages/a[1]*.md' => "# One\n", 'pages/a1.md' => "# Other\n"]);
+        ($this->merge)();
+        ($this->content)(['pages/a[1]*.md' => "# Moved on\n", 'pages/a1.md' => "# On main only\n"]);
+        $commit = $this->repository->commit(['pages/a[1]*.md' => "# On main only\n"]);
+
+        [$exit, $output] = ($this->guard)();
+
+        expect($exit)->toBe(1)->and($output)->toContain('rule 2  '.substr($commit, 0, 10).'  pages/a[1]*.md');
+    });
+
+    it('checks rule 1 as well', function () {
+        $commit = $this->repository->commit(['routes/web.php' => 'x'], Repository::NERA_PRO);
+
+        [$exit, $output] = ($this->guard)();
+
+        expect($exit)->toBe(1)->and($output)->toContain('rule 1  '.substr($commit, 0, 10).'  routes/web.php');
+    });
+
+    it('compares with the remote --remote names', function () {
+        $this->repository->git('remote', 'rename', 'origin', 'upstream');
+        $this->repository->commit(['pages/imprint.md' => "# Changed on main\n"]);
+
+        expect(Artisan::call('nera:guard', ['from' => $this->start, '--remote' => 'upstream']))->toBe(1)
+            ->and(Artisan::call('nera:guard', ['from' => $this->start]))->toBe(2);
+    });
+
+    it('exits with 2 when the content branch is not known locally (source: branch)', function () {
+        $this->repository->git('update-ref', '-d', 'refs/remotes/origin/content');
+        $this->repository->commit(['pages/imprint.md' => "# Changed\n"]);
+
+        [$exit, $output] = ($this->guard)();
+
+        expect($exit)->toBe(2)->and($output)->toContain('git fetch origin content:refs/remotes/origin/content');
+    });
+
+    it('exits with 2 for a remote or a branch Git cannot be asked for', function (string $remote, string $branch) {
+        config(['nera.branch' => $branch]);
+
+        expect(Artisan::call('nera:guard', ['from' => $this->start, '--remote' => $remote]))->toBe(2);
+    })->with([['--upload-pack=x', 'content'], ['origin', '-x'], ['origin', 'a b'], ['origin', '']]);
+
+    it('does not apply when the source is the release', function () {
+        config(['nera.source' => 'release']);
+        $this->repository->git('update-ref', '-d', 'refs/remotes/origin/content');
+        $this->repository->commit(['pages/imprint.md' => "# Changed on main\n"]);
+
+        expect(($this->guard)()[0])->toBe(0);
+    });
 });
-
-it('fails on main when a changed content file differs from the content branch (source: branch)')->todo();
-it('passes on main when every changed content file equals the content branch (source: branch)')->todo();
-it('exits with 2 when the content branch is not known locally (source: branch)')->todo();

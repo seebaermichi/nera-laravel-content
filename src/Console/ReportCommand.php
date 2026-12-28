@@ -3,16 +3,13 @@
 namespace NeraStatic\LaravelContent\Console;
 
 use Illuminate\Console\Command;
-use Illuminate\Http\Client\ConnectionException;
-use Illuminate\Support\Facades\Http;
 use NeraStatic\LaravelContent\Exceptions\InvalidConfiguration;
 use NeraStatic\LaravelContent\Git;
 use NeraStatic\LaravelContent\Nera;
+use NeraStatic\LaravelContent\Report;
 
 final class ReportCommand extends Command
 {
-    private const SECONDS = 5;
-
     protected $signature = 'nera:report {commit? : The commit that is live now, by default the one of the release}';
 
     protected $description = 'Tell Nera Pro which commit is live';
@@ -42,27 +39,14 @@ final class ReportCommand extends Command
             return $this->failed('No commit is known. Name it: php artisan nera:report <commit>');
         }
 
-        $time = (string) now()->getTimestamp();
-        $json = (string) json_encode($body, JSON_UNESCAPED_SLASHES);
+        $status = Report::post($url, $secret, $body);
 
-        try {
-            $response = Http::timeout(self::SECONDS)
-                ->connectTimeout(self::SECONDS)
-                // A redirect would turn the report into a GET of another page.
-                ->withoutRedirecting()
-                ->withUserAgent('nera-laravel-content/'.Nera::version())
-                ->withHeaders([
-                    'X-Nera-Timestamp' => $time,
-                    'X-Nera-Signature' => 'sha256='.hash_hmac('sha256', $time.'.'.$json, $secret),
-                ])
-                ->withBody($json, 'application/json')
-                ->post($url);
-        } catch (ConnectionException) {
+        if ($status === null) {
             return $this->failed('Nera Pro could not be reached.');
         }
 
-        if (! $response->successful()) {
-            return $this->failed("Nera Pro did not accept the report (HTTP {$response->status()}).");
+        if ($status < 200 || $status > 299) {
+            return $this->failed("Nera Pro did not accept the report (HTTP {$status}).");
         }
 
         $this->components->info("Reported to Nera Pro: {$body['commit']} is live.");
@@ -79,12 +63,12 @@ final class ReportCommand extends Command
         $git = Git::at(base_path());
         $given = $this->argument('commit');
 
-        // The live way knows no commit of its own yet; the release is not it.
+        // In the live way the fetched state is live, not the release.
         $commit = match (true) {
             is_string($given) && preg_match('/^[0-9a-f]{40}$/iD', $given) === 1 => strtolower($given),
             is_string($given) => $git?->commit($given),
             $release => $git?->commit('HEAD'),
-            default => null,
+            default => $nera->active()['commit'] ?? null,
         };
 
         if ($commit === null) {

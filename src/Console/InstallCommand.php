@@ -152,6 +152,12 @@ final class InstallCommand extends Command
             } else {
                 return $this->failed("{$folder}/ could not be created");
             }
+
+            // Git takes no empty folder along, and without the asset folder
+            // the link in public/ leads nowhere after a deploy.
+            if (count((array) scandir(base_path($folder))) === 2 && @file_put_contents(base_path($folder.'/.gitkeep'), '') === false) {
+                return $this->failed("{$folder}/.gitkeep could not be written");
+            }
         }
 
         return true;
