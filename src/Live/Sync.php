@@ -108,6 +108,11 @@ final class Sync
         // From here on the new state is live; nothing below may undo that.
         if ($active !== null && $before !== null) {
             $this->nera->forget($active, $before['pages']);
+
+            // Read here: its files may be gone below.
+            $index = $this->nera->index($active);
+            $before['list'] = $index['pages'];
+            $before['stacks'] = $index['stacks'];
         }
 
         // Before the event: who empties a CDN there finds the new files.
@@ -122,7 +127,7 @@ final class Sync
             $assets[] = ['path' => (string) $path, 'change' => $change];
         }
 
-        $this->app->make('events')->dispatch(new ContentUpdated($commit, $active, $this->pages($before, $manifest), $assets));
+        $this->app->make('events')->dispatch(new ContentUpdated($commit, $active, $this->pages($before, $manifest), $assets, $this->stacks($before, $manifest)));
 
         $this->report($commit);
 
@@ -196,7 +201,7 @@ final class Sync
         // A try that broke off may have left files of this commit.
         $store->forget($commit);
 
-        $manifest = ['fetched_at' => now()->toIso8601String(), 'pages' => [], 'assets' => [], 'list' => []];
+        $manifest = ['fetched_at' => now()->toIso8601String(), 'pages' => [], 'assets' => [], 'list' => [], 'stacks' => []];
         $pages = [];
         $bytes = 0;
 
@@ -229,7 +234,9 @@ final class Sync
         }
 
         ksort($pages, SORT_STRING);
-        $manifest['list'] = PageList::of($pages, $folder, $lang)->pages;
+        $list = PageList::of($pages, $folder, $lang);
+        $manifest['list'] = $list->pages;
+        $manifest['stacks'] = $list->stacks;
 
         // The manifest last: with it the state is complete.
         $store->complete($commit, $manifest);
@@ -303,26 +310,58 @@ final class Sync
      */
     private function pages(?array $before, array $after): array
     {
-        $lang = $this->nera->lang();
-        $shas = function (?array $manifest) use ($lang): array {
-            $shas = [];
-
-            foreach ($manifest['list'] ?? [] as $page) {
-                $file = ($page['locale'] === $lang ? '' : $page['locale'].'/').$page['name'].'.md';
-                $shas[$page['locale']."\0".$page['name']] = $manifest['pages'][$file]['sha'] ?? '';
-            }
-
-            return $shas;
-        };
-
         $pages = [];
 
-        foreach ($this->changes($shas($before), $shas($after)) as $key => $change) {
+        foreach ($this->changes($this->shas($before, 'list'), $this->shas($after, 'list')) as $key => $change) {
             [$locale, $name] = explode("\0", (string) $key, 2);
             $pages[] = ['name' => $name, 'locale' => $locale, 'change' => $change];
         }
 
         return $pages;
+    }
+
+    /**
+     * @param  ?Manifest  $before
+     * @param  Manifest  $after
+     * @return list<array{name: string, locale: string, key: ?string, group: ?string, change: 'added'|'modified'|'removed'}>
+     */
+    private function stacks(?array $before, array $after): array
+    {
+        $known = [];
+
+        // The new state last: what a stack is now counts.
+        foreach ([...($before['stacks'] ?? []), ...($after['stacks'] ?? [])] as $stack) {
+            $known[$stack['locale']."\0".$stack['name']] = $stack;
+        }
+
+        $stacks = [];
+
+        foreach ($this->changes($this->shas($before, 'stacks'), $this->shas($after, 'stacks')) as $id => $change) {
+            ['name' => $name, 'locale' => $locale, 'key' => $key, 'group' => $group] = $known[$id];
+            $stacks[] = ['name' => $name, 'locale' => $locale, 'key' => $key, 'group' => $group, 'change' => $change];
+        }
+
+        return $stacks;
+    }
+
+    /**
+     * The hash of every page or stack of a state, by its language and name.
+     *
+     * @param  ?Manifest  $manifest
+     * @param  'list'|'stacks'  $kind
+     * @return array<string, string>
+     */
+    private function shas(?array $manifest, string $kind): array
+    {
+        $lang = $this->nera->lang();
+        $shas = [];
+
+        foreach ($manifest[$kind] ?? [] as $page) {
+            $file = ($page['locale'] === $lang ? '' : $page['locale'].'/').$page['name'].'.md';
+            $shas[$page['locale']."\0".$page['name']] = $manifest['pages'][$file]['sha'] ?? '';
+        }
+
+        return $shas;
     }
 
     /**

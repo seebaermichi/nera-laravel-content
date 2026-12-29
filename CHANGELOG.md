@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-29
+
+### Added
+
+-   Stacks: a Markdown file with `type: stack` is a text you place in a view of your own, with `<x-nera::stack name="opening_hours" />` or `Nera::stack('opening_hours')`. `Nera::stacks('home_features')` gives a group (`stack_group`) in the order of `stack_order`. Keys and order follow `@nera-static/plugin-stacks`, per language. A stack that is missing leaves its place empty and is named in the log.
+-   `ContentUpdated` has the new property `stacks` with the stacks that changed.
+-   `nera:status` counts stacks per language and names a key that is there twice, a stack nothing can show, and a `stack_group` or `stack_order` that does not count; `--json` has the new key `stacks`. It ends with 1 when the disk of the live way does not give every file of the active state.
+
+### Changed
+
+-   A file with `type: stack` is no page any more: `Nera::page()`, `<x-nera::content>` and `Route::neraPages()` answer with a 404, `Nera::has()` with `false`, and it is neither exported nor counted as a page nor named in `ContentUpdated->pages`. If you show such a file with `<x-nera::content page="…" />` today, use `<x-nera::stack name="…" />`, or remove the `type`.
+-   The package reads the content folder once and remembers which page and stack is where until a Markdown file changes. `nera:export` uses that too.
+
 ## [1.4.0] - 2026-12-29
 
 ### Added

@@ -10,6 +10,7 @@ final class ContentUpdated
     /**
      * @param  list<array{name: string, locale: string, change: 'added'|'modified'|'removed'}>  $pages
      * @param  list<array{path: string, change: 'added'|'modified'|'removed'}>  $assets  path below the asset folder
+     * @param  list<array{name: string, locale: string, key: ?string, group: ?string, change: 'added'|'modified'|'removed'}>  $stacks  each may stand on any page
      */
     public function __construct(
         /** 40 hexadecimal characters, active now. */
@@ -18,5 +19,6 @@ final class ContentUpdated
         public readonly ?string $previousCommit,
         public readonly array $pages,
         public readonly array $assets,
+        public readonly array $stacks = [],
     ) {}
 }

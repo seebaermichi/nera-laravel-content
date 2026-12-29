@@ -26,7 +26,7 @@ Nera is known for fast static websites, and the pages of your app can be just th
 -   [Requirements](#requirements)
 -   [Installation](#installation)
 -   [Three ways to go live](#three-ways-to-go-live): [simple](#the-simple-way), [approval](#the-approval-way), [live](#the-live-way)
--   Writing: [Pages](#pages), [Languages](#languages), [One route for all pages](#one-route-for-all-pages), [Images and documents](#images-and-documents), [Raw HTML](#raw-html)
+-   Writing: [Pages](#pages), [Languages](#languages), [One route for all pages](#one-route-for-all-pages), [Stacks](#stacks-texts-inside-your-own-views), [Images and documents](#images-and-documents), [Raw HTML](#raw-html)
 -   [Static pages: no PHP for a page](#static-pages-no-php-for-a-page)
 -   [Events](#events)
 -   [Telling Nera Pro what is live](#telling-nera-pro-what-is-live)
@@ -338,6 +338,68 @@ public function handle(Request $request, Closure $next): Response
 
 With the prefix `/`, the route matches every address. Register it last then.
 
+## Stacks: texts inside your own views
+
+Some texts are no page: the opening hours in the footer, the three features on the start page. Write each as a file with **`type: stack`** and place it in a Blade view. The editor changes the text; the markup around it stays in your code.
+
+```markdown
+---
+type: stack
+slug: opening_hours
+title: Opening hours
+---
+Monday to Friday, 9 am to 5 pm
+```
+
+```blade
+<x-nera::stack name="opening_hours" />
+<x-nera::stack name="opening_hours" locale="de" />
+```
+
+The file may lie anywhere in the content folder. Its **key** is the `slug`, exactly as written. Without a `slug` it is the `title` in lower case, with underscores for spaces: `Opening hours` is `opening_hours`. Set a `slug`, or the key changes when somebody edits the title.
+
+**Several in a row** share a `stack_group`, and `stack_order` puts them in order:
+
+```markdown
+---
+type: stack
+stack_group: home_features
+stack_order: 1
+title: Fast
+---
+Your pages are files.
+```
+
+```blade
+@foreach (Nera::stacks('home_features') as $feature)
+    <section>
+        <h2>{{ $feature->meta('title') }}</h2>
+        {!! $feature->html() !!}
+    </section>
+@endforeach
+```
+
+Stacks without a `stack_order` come last, by their path. A stack in a group needs no `slug`; without one it is reached through the group only.
+
+In PHP:
+
+```php
+$hours = Nera::stack('opening_hours');       // or null
+$hours?->html();
+
+Nera::stacks('home_features', 'de');         // a list, empty when there is none
+```
+
+Both give the same object as `Nera::page()`; its `name` is the file, such as `stacks/hours`.
+
+-   **Languages work as for pages:** the file for German lies in `de/` and says `lang: de`. Use the same `slug` or `stack_group` in every language. There is no fallback.
+-   **A missing stack leaves its place empty** and writes a warning to the log. The rest of the page is shown. `Nera::stack()` returns `null` and logs nothing.
+-   **A stack is never a page.** It has no address: `Nera::page()`, `<x-nera::content>` and `Route::neraPages()` answer with a 404, and it is not exported. A [static page](#static-pages-no-php-for-a-page) that shows it holds its text.
+-   **Two stacks with the same key** in one language: the one with the later path wins, and `nera:status` names both.
+-   `stack_layout`, which `@nera-static/plugin-stacks` knows, is ignored: a content file never chooses a template of your app.
+
+In Nera Pro, a new page in a folder that holds only stacks becomes a stack too. Create the first one of a folder in the repository, and give stacks folders of their own.
+
 ## Images and documents
 
 Put images and PDF files into the asset folder and write their path from there, with a leading slash:
@@ -467,6 +529,7 @@ Event::listen(function (ContentUpdated $event) {
     $event->previousCommit;   // null the first time
     $event->pages;            // [['name' => 'imprint', 'locale' => 'de', 'change' => 'modified'], …]
     $event->assets;           // [['path' => 'img/garden.jpg', 'change' => 'added'], …]
+    $event->stacks;           // [['name' => 'stacks/hours', 'locale' => 'de', 'key' => 'opening_hours', 'group' => null, 'change' => 'modified'], …]
 });
 
 Event::listen(function (ContentSyncFailed $event) {
@@ -489,11 +552,18 @@ Event::listen(function (ContentSyncFailed $event) {
 | `storage` | The disk did not take a file, or another sync was still running. |
 | `unauthorized_delivery` | A delivery to the webhook did not carry the secret. Anybody who knows the address can cause this one, so do not page somebody for it. |
 
-**Clearing a CDN.** `ContentUpdated` names what changed, so a listener can clear just that. The addresses are those of your app:
+**Clearing a CDN.** `ContentUpdated` names what changed, so a listener can clear just that. A [stack](#stacks-texts-inside-your-own-views) is different: the package does not know which pages show it, so clear everything when `$event->stacks` is not empty. The addresses are those of your app:
 
 ```php
 // app/Providers/AppServiceProvider.php, in boot()
 Event::listen(function (ContentUpdated $event) {
+    if ($event->stacks !== []) {
+        Http::withToken(config('services.cdn.token'))
+            ->post(config('services.cdn.purge_url'), ['purge_everything' => true]);
+
+        return;
+    }
+
     $addresses = collect($event->pages)
         ->where('locale', 'en')
         ->map(fn (array $page) => url($page['name'] === 'index' ? '/info' : '/info/'.$page['name']))
@@ -628,7 +698,7 @@ Let Nera Pro reach this one repository and nothing else.
 | Command | What it does |
 |---|---|
 | `nera:install` | Creates the folders, the configuration and the link. `--force` overwrites `config/nera.php`. |
-| `nera:status` | Shows the folders, the pages per language, the commit and what is wrong; in [the live way](#the-live-way) also when it was switched to and how far the content branch is ahead of the default branch. Ends with 1 when the configuration is not valid or the live way has nothing fetched yet. `--json` for scripts. |
+| `nera:status` | Shows the folders, the pages and the stacks per language, the commit and what is wrong; in [the live way](#the-live-way) also when it was switched to and how far the content branch is ahead of the default branch. Ends with 1 when the configuration is not valid or the live way has nothing fetched yet. `--json` for scripts. |
 | `nera:sync [--commit=<hash>]` | Fetches the content branch and switches to it (live way). Ends with 1 when it fails; what was live stays live. |
 | `nera:guard <from> [<to>] [--remote=origin]` | Checks the commits of Nera Pro before a deploy, and in the live way that content changed on the content branch only. |
 | `nera:report [<commit>]` | Tells Nera Pro which commit is live. |
@@ -658,7 +728,7 @@ Let Nera Pro reach this one repository and nothing else.
 
 **Text**
 
--   **No data and no components in the text.** Markdown is rendered without placeholders. What comes from your app, such as the address of the operator, belongs in the layout around the page.
+-   **No data and no components in the text.** Markdown is rendered without placeholders, and a [stack](#stacks-texts-inside-your-own-views) is placed in a view, not in the text of a page. What comes from your app, such as the address of the operator, belongs in the layout around the page.
 -   **Internal links** are paths, as the editor writes them. When an address of your app changes, change the texts too.
 -   **Some texts are better kept in the code of your app:** versioned terms whose exact wording somebody agreed to, the markup of a start page, everything that reads data of the app, and the texts in `lang/*.json`.
 

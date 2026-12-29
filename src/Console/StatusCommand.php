@@ -9,15 +9,13 @@ use NeraStatic\LaravelContent\Exceptions\InvalidConfiguration;
 use NeraStatic\LaravelContent\Export\Exporter;
 use NeraStatic\LaravelContent\Git;
 use NeraStatic\LaravelContent\Live\Host;
-use NeraStatic\LaravelContent\Live\Store;
 use NeraStatic\LaravelContent\Live\SyncFailed;
 use NeraStatic\LaravelContent\Markdown\Elements;
 use NeraStatic\LaravelContent\Nera;
-use NeraStatic\LaravelContent\PageList;
 use Symfony\Component\Console\Formatter\OutputFormatter;
 
 /**
- * @phpstan-type Status array{source: ?string, folders: ?array{pages: string, assets: string}, lang: ?string, pages: ?array<string, int>, html: array{allowed: list<string>, ignored: list<string>}, commit: ?string, switched_at: ?string, ahead: ?int, static: array{routes: int, files: int, exported_at: ?string}, package: string, warnings: list<string>, errors: list<string>}
+ * @phpstan-type Status array{source: ?string, folders: ?array{pages: string, assets: string}, lang: ?string, pages: ?array<string, int>, stacks: ?array<string, int>, html: array{allowed: list<string>, ignored: list<string>}, commit: ?string, switched_at: ?string, ahead: ?int, static: array{routes: int, files: int, exported_at: ?string}, package: string, warnings: list<string>, errors: list<string>}
  */
 final class StatusCommand extends Command
 {
@@ -31,7 +29,10 @@ final class StatusCommand extends Command
 
         if ($this->option('json')) {
             $this->output->writeln((string) json_encode(
-                array_replace($status, ['pages' => $status['pages'] === null ? null : (object) $status['pages']]),
+                array_replace($status, [
+                    'pages' => $status['pages'] === null ? null : (object) $status['pages'],
+                    'stacks' => $status['stacks'] === null ? null : (object) $status['stacks'],
+                ]),
                 JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE,
             ), $this->output::OUTPUT_RAW);
         } else {
@@ -54,6 +55,7 @@ final class StatusCommand extends Command
             'folders' => null,
             'lang' => null,
             'pages' => null,
+            'stacks' => null,
             'html' => ['allowed' => Elements::listed($html), 'ignored' => Elements::ignored($html)],
             'commit' => null,
             'switched_at' => null,
@@ -112,16 +114,17 @@ final class StatusCommand extends Command
             return $status;
         }
 
-        $list = $active === null
-            ? PageList::scan(base_path(), $appYaml->pages, $nera->lang())
-            : PageList::of($this->fetched($nera, $active['commit']), $appYaml->pages, $nera->lang());
-        $pages = array_count_values(array_column($list->pages, 'locale'));
-        ksort($pages);
+        $list = $nera->scan($active['commit'] ?? null);
+
+        if ($list === null) {
+            $status['errors'][] = 'config/nera.php, key `disk`: the disk does not give every file of the active state';
+        }
 
         $status['folders'] = ['pages' => $appYaml->pages, 'assets' => $appYaml->assets];
         $status['lang'] = $nera->lang();
-        $status['pages'] = $pages;
-        $status['warnings'] = [...$status['warnings'], ...$this->warnings($appYaml, $status['source'], $nera->lang(), $active !== null), ...$list->warnings];
+        $status['pages'] = $list === null ? null : $this->count($list->pages);
+        $status['stacks'] = $list === null ? null : $this->count($list->stacks);
+        $status['warnings'] = [...$status['warnings'], ...$this->warnings($appYaml, $status['source'], $nera->lang(), $active !== null), ...($list->warnings ?? [])];
 
         return $status;
     }
@@ -172,23 +175,31 @@ final class StatusCommand extends Command
     }
 
     /**
-     * The Markdown files of a fetched state, path below the content folder
-     * => content.
+     * How many there are per language.
      *
-     * @return array<string, string>
+     * @param  list<array{locale: string, ...}>  $list
+     * @return array<string, int>
      */
-    private function fetched(Nera $nera, string $commit): array
+    private function count(array $list): array
     {
-        $store = $nera->store();
-        $files = [];
+        $count = array_count_values(array_column($list, 'locale'));
+        ksort($count);
 
-        foreach (array_keys($store->manifest($commit)['pages'] ?? []) as $path) {
-            $files[(string) $path] = (string) $store->read($commit, Store::PAGES, (string) $path);
+        return $count;
+    }
+
+    /**
+     * @param  ?array<string, int>  $count
+     */
+    private function perLanguage(?array $count): string
+    {
+        $parts = [];
+
+        foreach ($count ?? [] as $locale => $number) {
+            $parts[] = "{$locale}: {$number}";
         }
 
-        ksort($files, SORT_STRING);
-
-        return $files;
+        return $count === [] ? 'none' : implode(', ', $parts);
     }
 
     /**
@@ -196,18 +207,13 @@ final class StatusCommand extends Command
      */
     private function show(array $status): void
     {
-        $pages = [];
-
-        foreach ($status['pages'] ?? [] as $locale => $count) {
-            $pages[] = "{$locale}: {$count}";
-        }
-
         $rows = [
             'Source' => $status['source'],
             'Content folder' => $status['folders']['pages'] ?? null,
             'Asset folder' => $status['folders']['assets'] ?? null,
             'Default language' => $status['lang'],
-            'Pages' => $status['pages'] === [] ? 'none' : implode(', ', $pages),
+            'Pages' => $this->perLanguage($status['pages']),
+            'Stacks' => $this->perLanguage($status['stacks']),
             'Raw HTML' => implode(', ', $status['html']['allowed']) ?: 'none',
             'Raw HTML, ignored names' => implode(', ', $status['html']['ignored']) ?: 'none',
             'Commit' => $status['commit'],

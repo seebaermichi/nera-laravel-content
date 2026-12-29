@@ -12,8 +12,10 @@ use Throwable;
  *
  * @internal
  *
+ * @phpstan-import-type Stack from \NeraStatic\LaravelContent\Stacks
+ *
  * @phpstan-type Active array{commit: string, previous: ?string, switched_at: ?string}
- * @phpstan-type Manifest array{fetched_at: string, pages: array<string, array{sha: string, size: int}>, assets: array<string, array{sha: string, width: ?int, height: ?int}>, list: list<array{name: string, locale: string}>}
+ * @phpstan-type Manifest array{fetched_at: string, pages: array<string, array{sha: string, size: int}>, assets: array<string, array{sha: string, width: ?int, height: ?int}>, list: list<array{name: string, locale: string}>, stacks?: list<Stack>}
  */
 final class Store
 {
@@ -69,6 +71,12 @@ final class Store
             if (! is_array($data[$key] ?? null)) {
                 return null;
             }
+        }
+
+        // Without `stacks` the state was fetched by a version before 1.5.0,
+        // and `list` holds the stacks as pages.
+        if (isset($data['stacks']) && ! is_array($data['stacks'])) {
+            unset($data['stacks']);
         }
 
         /** @var Manifest $data */

@@ -17,6 +17,12 @@ use Throwable;
 
 /**
  * The object behind the `Nera` facade.
+ *
+ * @phpstan-import-type Active from Store
+ * @phpstan-import-type Manifest from Store
+ * @phpstan-import-type Stack from Stacks
+ *
+ * @phpstan-type Index array{pages: list<array{name: string, locale: string}>, stacks: list<Stack>}
  */
 class Nera
 {
@@ -32,8 +38,11 @@ class Nera
 
     private ?Store $store = null;
 
-    /** @var array{0?: string, 1?: array<mixed>} the commit and its assets, read once */
-    private array $assets = [];
+    /** @var array{0?: string, 1?: Manifest} a commit and its manifest, read once */
+    private array $manifest = [];
+
+    /** @var array{0?: string, 1?: Index} the key of an index and the index, built once */
+    private array $index = [];
 
     public function __construct(private readonly Application $app) {}
 
@@ -45,23 +54,75 @@ class Nera
     public function page(string $name, ?string $locale = null): Page
     {
         $this->source();
-
         $locale ??= $this->app->getLocale();
+
+        return $this->find($name, $locale, $this->active(), false) ?? throw PageNotFound::named($name, $locale);
+    }
+
+    /**
+     * The stack of a key in a language, by default the current one, or null.
+     */
+    public function stack(string $key, ?string $locale = null): ?Page
+    {
+        $this->source();
+        $locale ??= $this->app->getLocale();
+        $active = $this->active();
+        $name = null;
+
+        // Two with the same key: the later file wins.
+        foreach ($this->index($active['commit'] ?? null)['stacks'] as $stack) {
+            if ($stack['key'] === $key && $stack['locale'] === $locale) {
+                $name = $stack['name'];
+            }
+        }
+
+        return $name === null ? null : $this->find($name, $locale, $active, true);
+    }
+
+    /**
+     * The stacks of a group in a language, by default the current one, in
+     * their order. Empty when there is none.
+     *
+     * @return list<Page>
+     */
+    public function stacks(string $group, ?string $locale = null): array
+    {
+        $this->source();
+        $locale ??= $this->app->getLocale();
+        $active = $this->active();
+
+        return array_values(array_filter(array_map(
+            fn (array $stack): ?Page => $this->find($stack['name'], $locale, $active, true),
+            Stacks::group($this->index($active['commit'] ?? null)['stacks'], $group, $locale),
+        )));
+    }
+
+    /**
+     * The page or the stack in the file of a name, or null.
+     *
+     * @param  ?Active  $active
+     */
+    private function find(string $name, string $locale, ?array $active, bool $stack): ?Page
+    {
         $appYaml = $this->appYaml();
 
         // The folder of a language is named exactly like the locale.
         if (! Path::valid($name) || str_ends_with($name, '.md') || ! Path::valid($locale) || str_contains($locale, '/')) {
-            throw PageNotFound::named($name, $locale);
+            return null;
         }
 
         $relative = ($locale === $this->lang() ? '' : $locale.'/').$name.'.md';
         $path = $appYaml->pages.'/'.$relative;
-        $active = $this->active();
 
         if ($active !== null) {
             // The live way: the state that was fetched last, whole.
             $commit = $active['commit'];
-            $content = $this->store()->read($commit, Store::PAGES, $relative) ?? throw PageNotFound::named($name, $locale);
+            $content = $this->store()->read($commit, Store::PAGES, $relative);
+
+            if ($content === null) {
+                return null;
+            }
+
             $stamp = $commit;
             $images = new Images(fn (string $asset): ?array => $this->size($commit, $asset));
         } else {
@@ -70,7 +131,7 @@ class Nera
 
             if ($root === false || $file === false || ! is_file($file)
                 || ! str_starts_with($file, $root.DIRECTORY_SEPARATOR) || ! str_ends_with($file, '.md')) {
-                throw PageNotFound::named($name, $locale);
+                return null;
             }
 
             $content = (string) file_get_contents($file);
@@ -85,11 +146,11 @@ class Nera
         }
 
         // A page belongs to the language its frontmatter names, by default
-        // the default language, and exists in no other.
+        // the default language, and exists in no other. A stack is no page.
         $lang = $page['meta']['lang'] ?? $this->lang();
 
-        if ($lang !== $locale) {
-            throw PageNotFound::named($name, $locale);
+        if ($lang !== $locale || Stacks::marked($page['meta']) !== $stack) {
+            return null;
         }
 
         $listed = $this->listed();
@@ -210,7 +271,7 @@ class Nera
      *
      * @internal
      *
-     * @return ?array{commit: string, previous: ?string, switched_at: ?string}
+     * @return ?Active
      */
     public function active(): ?array
     {
@@ -235,13 +296,88 @@ class Nera
      */
     public function pages(): array
     {
-        $active = $this->active();
+        return $this->index($this->active()['commit'] ?? null)['pages'];
+    }
 
-        if ($active !== null) {
-            return $this->store()->manifest($active['commit'])['list'] ?? [];
+    /**
+     * Which pages and stacks there are, of a fetched state or, without a
+     * commit, of the release. The files are read only when one of them
+     * changed.
+     *
+     * @internal
+     *
+     * @return Index
+     */
+    public function index(?string $commit): array
+    {
+        $manifest = $commit === null ? null : $this->manifest($commit);
+
+        if (isset($manifest['stacks'])) {
+            return ['pages' => $manifest['list'], 'stacks' => $manifest['stacks']];
         }
 
-        return PageList::scan($this->app->basePath(), $this->appYaml()->pages, $this->lang())->pages;
+        if ($commit !== null && $manifest === null) {
+            // The disk does not answer. Nothing to remember.
+            return ['pages' => [], 'stacks' => []];
+        }
+
+        $of = $commit ?? array_map(
+            fn (string $file): array => [(int) @filemtime($file), (int) @filesize($file)],
+            PageList::files($this->app->basePath(), $this->appYaml()->pages),
+        );
+        $key = 'nera:index:'.hash('sha256', (string) json_encode([$of, $this->appYaml()->pages, $this->lang(), self::version()], JSON_INVALID_UTF8_SUBSTITUTE));
+
+        if (($this->index[0] ?? null) === $key) {
+            return $this->index[1] ?? ['pages' => [], 'stacks' => []];
+        }
+
+        $cache = $this->cache();
+        $index = $cache?->get($key);
+
+        if (! is_array($index)) {
+            $list = $this->scan($commit);
+
+            // The same here: an index with a hole would stay for 30 days.
+            if ($list === null) {
+                return ['pages' => $manifest['list'] ?? [], 'stacks' => []];
+            }
+
+            $index = ['pages' => $list->pages, 'stacks' => $list->stacks];
+            $cache?->put($key, $index, self::CACHE_SECONDS);
+        }
+
+        /** @var Index $index */
+        $this->index = [$key, $index];
+
+        return $index;
+    }
+
+    /**
+     * Reads every Markdown file of a fetched state or, without a commit, of
+     * the release. Null when the disk does not give all of them.
+     *
+     * @internal
+     */
+    public function scan(?string $commit): ?PageList
+    {
+        if ($commit === null) {
+            return PageList::scan($this->app->basePath(), $this->appYaml()->pages, $this->lang());
+        }
+
+        $manifest = $this->manifest($commit);
+        $contents = [];
+
+        foreach (array_keys($manifest['pages'] ?? []) as $path) {
+            $contents[(string) $path] = $this->store()->read($commit, Store::PAGES, (string) $path);
+        }
+
+        if ($manifest === null || in_array(null, $contents, true)) {
+            return null;
+        }
+
+        ksort($contents, SORT_STRING);
+
+        return PageList::of($contents, $this->appYaml()->pages, $this->lang());
     }
 
     /**
@@ -301,17 +437,33 @@ class Nera
      */
     private function size(string $commit, string $asset): ?array
     {
-        if (($this->assets[0] ?? null) !== $commit) {
-            $this->assets = [$commit, $this->store()->manifest($commit)['assets'] ?? []];
-        }
-
-        $entry = $this->assets[1][$asset] ?? null;
+        $entry = $this->manifest($commit)['assets'][$asset] ?? null;
 
         return match (true) {
             ! is_array($entry) => null,
             is_int($entry['width'] ?? null) && is_int($entry['height'] ?? null) => [$entry['width'], $entry['height']],
             default => [],
         };
+    }
+
+    /**
+     * What a fetched state holds, or null. A state never changes.
+     *
+     * @return ?Manifest
+     */
+    private function manifest(string $commit): ?array
+    {
+        if (($this->manifest[0] ?? null) !== $commit) {
+            $manifest = $this->store()->manifest($commit);
+
+            if ($manifest === null) {
+                return null;
+            }
+
+            $this->manifest = [$commit, $manifest];
+        }
+
+        return $this->manifest[1] ?? null;
     }
 
     /**
