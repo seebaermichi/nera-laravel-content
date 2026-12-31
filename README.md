@@ -759,7 +759,7 @@ The content is yours all along: Markdown files in your repository. To take a pro
 
 **1. Publish or drop what is saved.** Changes somebody saved in Nera Pro without publishing them are not in the repository yet.
 
-**2. Disconnect.** An owner of the team opens the project page and chooses **Disconnect this project**. Nera Pro removes the webhook it added to the GitLab project and deletes what it stored about the project, with the access token if no other project uses it. If GitLab does not let it remove the webhook, for example because the token has expired, Nera Pro says so; delete it in GitLab under Settings → Webhooks.
+**2. Remove it from Nera Pro.** An owner of the team opens the project page and chooses **Remove from Nera Pro** at its end. Nera Pro removes the webhook it added to the GitLab project and deletes what it stored about the project, with the access token if no other project uses it. If GitLab does not let it remove the webhook, for example because the token has expired, Nera Pro says so; delete it in GitLab under Settings → Webhooks.
 
 **3. Take the access back at the host.** GitLab: revoke the access token. GitHub: take the repository out of the Nera Pro GitHub App.
 
