@@ -72,13 +72,21 @@ final class Images
         return (string) preg_replace_callback('/<img((?:\s+[a-z]+="[^"]*")*)(\s*\/?>)/', function (array $tag): string {
             preg_match_all('/\s+([a-z]+)="([^"]*)"/', $tag[1], $found);
             $attributes = array_combine($found[1], $found[2]);
-            $size = $this->find(html_entity_decode($attributes['src'] ?? '', ENT_QUOTES | ENT_HTML5));
+            $src = html_entity_decode($attributes['src'] ?? '', ENT_QUOTES | ENT_HTML5);
+            $size = $this->find($src);
+            $prefix = '/'.Assets::LINK;
+
+            // An address that is complete already, as Nera Pro copies it.
+            if ($size === null && str_starts_with($src, $prefix.'/')) {
+                $size = $this->find(substr($src, strlen($prefix)));
+                $prefix = '';
+            }
 
             if ($size === null) {
                 return $tag[0];
             }
 
-            $attributes['src'] = '/'.Assets::LINK.$attributes['src'];
+            $attributes['src'] = $prefix.$attributes['src'];
             $attributes += $this->size($size, $attributes);
             $attributes += ['loading' => 'lazy'];
 

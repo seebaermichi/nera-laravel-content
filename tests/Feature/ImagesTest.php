@@ -82,6 +82,16 @@ it('leaves an image alone that is not what its name says', function () {
     expect(($this->render)('![x](/img/script.png)'))->toBe("<p><img src=\"/img/script.png\" alt=\"x\"></p>\n");
 });
 
+it('gives an image whose address has /nera-assets already the same, without a second one', function () {
+    expect(($this->render)('![A photo](/nera-assets/img/photo.png "Title")'))
+        ->toBe('<p><img src="/nera-assets/img/photo.png" alt="A photo" title="Title" width="1600" height="900" loading="lazy"></p>'."\n")
+        ->and(($this->render)('![](/nera-assets/img/%C3%A4%20photo.PNG?v=1#x)'))
+        ->toBe('<p><img src="/nera-assets/img/%C3%A4%20photo.PNG?v=1#x" alt="" width="20" height="10" loading="lazy"></p>'."\n")
+        // No file of the asset folder, or no address below it.
+        ->and(($this->render)('![](/nera-assets/img/gone.png) ![](/nera-assets/../img/photo.png) ![](/nera-assets-old/img/photo.png)'))
+        ->toBe('<p><img src="/nera-assets/img/gone.png" alt=""> <img src="/nera-assets/../img/photo.png" alt=""> <img src="/nera-assets-old/img/photo.png" alt=""></p>'."\n");
+});
+
 it('adds width, height and loading="lazy" to an image from the asset folder', function () {
     expect(($this->render)("![](/img/photo.png)\n\nText ![](/img/broken.png)"))->toBe(
         '<p><img src="/nera-assets/img/photo.png" alt="" width="1600" height="900" loading="lazy"></p>'."\n"

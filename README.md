@@ -408,11 +408,11 @@ Put images and PDF files into the asset folder and write their path from there, 
 ![Our garden](/img/garden.jpg)
 ```
 
-If `assets/img/garden.jpg` exists, the page shows it from `/nera-assets/img/garden.jpg`, with its `width` and `height` and `loading="lazy"`. Any other address stays as it is, so `/images/hero.png` still means the `public/` folder of your app.
+If `assets/img/garden.jpg` exists, the page shows it from `/nera-assets/img/garden.jpg`, with its `width` and `height` and `loading="lazy"`. The full address, `/nera-assets/img/garden.jpg`, gives the same. Any other address stays as it is, so `/images/hero.png` still means the `public/` folder of your app.
 
 Add `max-width: 100%; height: auto` for images to your CSS, so a large one shrinks with the page.
 
-A link is never rewritten. To link to a document in the asset folder, write its full address: `[Terms](/nera-assets/terms.pdf)`.
+A link is never rewritten. To link to a document or a photo in the asset folder, write its full address: `[Terms](/nera-assets/terms.pdf)`.
 
 Allowed file types are `jpg`, `jpeg`, `png`, `gif`, `webp`, `avif` and `pdf`. SVG is not: it can hold a script that would run on the domain of your app. The ending alone does not make a file an allowed one:
 
